@@ -12,7 +12,7 @@ use boblm_runner::{DriverFactory, RunningSession, SessionHandle, events::wire_st
 use boblm_store::{Session, Store};
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use subtle::ConstantTimeEq;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, watch};
 use tower_http::{
     compression::{
         CompressionLayer,
@@ -31,6 +31,16 @@ pub struct ApiError(
 impl ApiError {
     pub(crate) fn invalid(message: impl Into<String>) -> Self {
         Self(StatusCode::BAD_REQUEST, "invalid_request", message.into())
+    }
+    fn chat_deleting(id: &str) -> Self {
+        Self(
+            StatusCode::CONFLICT,
+            "chat_deleting",
+            format!(
+                "Chat {} is being deleted. Reload the chat list after deletion finishes.",
+                shown(id)
+            ),
+        )
     }
     pub(crate) fn internal(error: impl std::fmt::Display) -> Self {
         Self::internal_while("finish that request", error)
@@ -91,6 +101,28 @@ struct PeerOperations {
     closing: bool,
     tasks: tokio::task::JoinSet<()>,
 }
+
+#[derive(Default)]
+struct SessionRegistry {
+    running: BTreeMap<String, RunningSession>,
+    deleting: BTreeMap<String, Arc<ChatDeletion>>,
+    closing: bool,
+}
+
+struct ChatDeletion {
+    agent: Option<boblm_store::AgentDeletionReceipt>,
+    finished: watch::Receiver<bool>,
+}
+
+impl SessionRegistry {
+    fn check_not_deleting(&self, id: &str) -> Result<(), ApiError> {
+        if self.deleting.contains_key(id) {
+            return Err(ApiError::chat_deleting(id));
+        }
+        Ok(())
+    }
+}
+
 /// Compress only JSON replies. Event streams must reach the browser as they are produced, and files
 /// are already in whatever form they were uploaded in.
 #[derive(Clone, Copy)]
@@ -115,7 +147,7 @@ pub struct App {
     pub(crate) external_runners: bool,
     /// Chats with a Claude account move in progress; one move per chat at a time.
     pub(crate) claude_moves: std::sync::Mutex<std::collections::BTreeSet<String>>,
-    sessions: Mutex<BTreeMap<String, RunningSession>>,
+    sessions: Mutex<SessionRegistry>,
     token: String,
     peer_operations: Mutex<PeerOperations>,
     scheduler: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -156,7 +188,10 @@ impl App {
             external_runners: factory.external_runners(),
             claude_moves: std::sync::Mutex::new(Default::default()),
             factory,
-            sessions: Mutex::new(sessions),
+            sessions: Mutex::new(SessionRegistry {
+                running: sessions,
+                ..Default::default()
+            }),
             token,
             peer_operations: Mutex::new(PeerOperations::default()),
             scheduler: std::sync::Mutex::new(None),
@@ -245,19 +280,27 @@ impl App {
                 let id = request.request_id.clone();
                 let store = app.store.clone();
                 let mut registry = app.sessions.lock().await;
+                for id in [
+                    Some(id.as_str()),
+                    Some(request.caller.as_str()),
+                    request.root_session_id.as_deref(),
+                    request.parent_session_id.as_deref(),
+                ].into_iter().flatten() {
+                    registry.check_not_deleting(id).map_err(|error| error.to_string())?;
+                }
                 let created = tokio::task::spawn_blocking(move || store.spawn_peer(request))
                     .await
                     .map_err(|e| e.to_string())?
                     .map_err(|e| e.to_string())?;
-                if !registry.contains_key(&id) {
+                if !registry.running.contains_key(&id) {
                     let runner = RunningSession::start(app.store.clone(), &id, app.factory.clone())
                         .await
                         .map_err(|e| format!(
                             "Spawn {id} persisted but Runner is unavailable; inspect before retrying: {e}"
                         ))?;
-                    registry.insert(id.clone(), runner);
+                    registry.running.insert(id.clone(), runner);
                 }
-                let handle = registry.get(&id).ok_or("Spawned session missing")?.handle();
+                let handle = registry.running.get(&id).ok_or("Spawned session missing")?.handle();
                 drop(registry);
                 // Only a new creation releases its first input. Retried receipts
                 // never release a recovered or explicitly held queue.
@@ -385,9 +428,9 @@ impl App {
         self.handle(id).await.expect("the test chat exists")
     }
     pub(crate) async fn handle(&self, id: &str) -> Result<SessionHandle, ApiError> {
-        self.sessions
-            .lock()
-            .await
+        let registry = self.sessions.lock().await;
+        registry.check_not_deleting(id)?;
+        registry.running
             .get(id)
             .map(RunningSession::handle)
             .ok_or_else(|| {
@@ -435,6 +478,7 @@ impl App {
                     .sessions
                     .lock()
                     .await
+                    .running
                     .get(&subagent)
                     .map(|s| s.handle());
                 if let Some(handle) = handle {
@@ -506,7 +550,19 @@ impl App {
             }
         }
         drop(operations);
-        let sessions = std::mem::take(&mut *self.sessions.lock().await);
+        let deletions = {
+            let mut registry = self.sessions.lock().await;
+            registry.closing = true;
+            registry
+                .deleting
+                .values()
+                .map(|deletion| deletion.finished.clone())
+                .collect::<Vec<_>>()
+        };
+        for mut finished in deletions {
+            let _ = finished.wait_for(|done| *done).await;
+        }
+        let sessions = std::mem::take(&mut self.sessions.lock().await.running);
         let mut error = None;
         for (_, session) in sessions {
             if let Err(e) = session.shutdown().await {
@@ -636,8 +692,9 @@ async fn list_sessions(
             // A chat being deleted leaves the registry before its row is gone, and a chat can
             // still be loading at startup. Leave it out for this call instead of failing the
             // list for every other chat; the next list call has the settled answer.
+            Err(error) if error.1 == "chat_deleting" => {}
             Err(error) if error.0 == StatusCode::NOT_FOUND => eprintln!(
-                "server: left chat {id} out of the chat list because it is not loaded; it is probably being deleted or still starting."
+                "server: left chat {id} out of the chat list because it is not loaded; it is probably still starting."
             ),
             Err(error) => return Err(error),
         }
@@ -825,6 +882,7 @@ async fn create_session(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<
         check_choice(&request.model, request.effort.as_deref()).map_err(ApiError::invalid)?;
     let project_id = boblm_runner::canonical_uuid(&request.project_id)?;
     let mut registry = app.sessions.lock().await;
+    registry.check_not_deleting(&request.session_id)?;
     let enabled = app.claude_accounts();
     let (store, id) = (app.store.clone(), request.session_id.clone());
     let session = tokio::task::spawn_blocking(move || -> Result<Session, ApiError> {
@@ -871,8 +929,8 @@ async fn create_session(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<
     })
     .await
     .map_err(ApiError::internal)??;
-    if !registry.contains_key(&session.id) {
-        registry.insert(
+    if !registry.running.contains_key(&session.id) {
+        registry.running.insert(
             session.id.clone(),
             RunningSession::start(app.store.clone(), &session.id, app.factory.clone()).await?,
         );
@@ -900,8 +958,12 @@ async fn delete_session(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<
 }
 /// Delete one archived chat and queue its uploads for cleanup. An already deleted chat is not an error
 /// for a caller that holds a receipt, so a retry after a lost reply succeeds.
-pub(crate) async fn delete_chat(app: &App, session_id: String) -> Result<(), ApiError> {
-    delete_chat_inner(app, session_id, None).await
+pub(crate) async fn delete_chat(app: &Arc<App>, session_id: String) -> Result<(), ApiError> {
+    let app = app.clone();
+    // A disconnected owner or a stopped scheduler cannot abandon reserved runners.
+    tokio::spawn(async move { delete_chat_inner(&app, session_id, None).await })
+        .await
+        .map_err(|error| ApiError::internal_while("confirm chat deletion", error))?
 }
 
 pub(crate) async fn delete_chat_by_agent(
@@ -925,115 +987,179 @@ async fn delete_chat_inner(
     session_id: String,
     agent: Option<&boblm_store::AgentDeletionReceipt>,
 ) -> Result<(), ApiError> {
-    let mut registry = app.sessions.lock().await;
-    if let Some(agent) = agent {
-        let store = app.store.clone();
-        let (request, caller, prefix) = (
-            agent.request_id.clone(),
-            agent.caller.clone(),
-            agent.session_id_prefix.clone(),
-        );
-        let checked = tokio::task::spawn_blocking(move || {
-            store.prepare_agent_deletion(&request, &caller, &prefix)
+    let mut registry = loop {
+        let registry = app.sessions.lock().await;
+        if registry.closing {
+            return Err(boblm_runner::Error::Closed.into());
+        }
+        let Some(deletion) = registry.deleting.get(&session_id) else {
+            break registry;
+        };
+        if agent.is_none() || agent != deletion.agent.as_ref() {
+            return Err(ApiError::chat_deleting(&session_id));
+        }
+        // An identical agent retry waits for the durable receipt, without tying up the registry.
+        let mut finished = deletion.finished.clone();
+        drop(registry);
+        finished
+            .wait_for(|done| *done)
+            .await
+            .map_err(|error| ApiError::internal_while("confirm chat deletion", error))?;
+    };
+    let store = app.store.clone();
+    let id = session_id.clone();
+    let checked_agent = agent.cloned();
+    let subagents =
+        tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+            if let Some(agent) = checked_agent {
+                let checked = store.prepare_agent_deletion(
+                    &agent.request_id,
+                    &agent.caller,
+                    &agent.session_id_prefix,
+                )?;
+                if checked.session_id != id {
+                    return Err(ApiError::invalid(
+                        "The chat prefix now selects a different chat. Inspect it and use its full ID with a fresh requestId.",
+                    ));
+                }
+            }
+            let reader = store.reader()?;
+            if reader.session_deleted(&id)? {
+                return Ok(None);
+            }
+            Ok(Some(reader.subagents_of_root(&id)?))
         })
         .await
         .map_err(ApiError::internal)??;
-        if checked.session_id != session_id {
-            return Err(ApiError::invalid(
-                "The chat prefix now selects a different chat. Inspect it and use its full ID with a fresh requestId.",
+    let already_deleted = subagents.is_none();
+    let related = if let Some(subagents) = subagents {
+        subagents
+    } else {
+        // A committed receipt wins over stale registry handles, including cascade members.
+        let registered = registry
+            .running
+            .keys()
+            .filter(|id| **id != session_id)
+            .cloned()
+            .collect::<Vec<_>>();
+        let store = app.store.clone();
+        tokio::task::spawn_blocking(move || {
+            let reader = store.reader()?;
+            let mut deleted = Vec::new();
+            for id in registered {
+                if reader.session_deleted(&id)? {
+                    deleted.push(id);
+                }
+            }
+            Ok::<_, boblm_store::Error>(deleted)
+        })
+        .await
+        .map_err(ApiError::internal)??
+    };
+    let reserved = || related.iter().chain(std::iter::once(&session_id));
+    for id in reserved() {
+        registry.check_not_deleting(id)?;
+    }
+    {
+        let moves = app
+            .claude_moves
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(id) = reserved().find(|id| moves.contains(*id)) {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "chat_moving",
+                format!(
+                    "Chat {} is being moved to another Claude account. Wait for the move to finish, then delete it.",
+                    shown(id)
+                ),
             ));
         }
     }
-    let store = app.store.clone();
-    let id = session_id.clone();
-    let already_deleted = tokio::task::spawn_blocking(move || store.reader()?.session_deleted(&id))
-        .await
-        .map_err(ApiError::internal)??;
-    if already_deleted {
-        // A runner may have committed before its reply was lost. The durable
-        // receipt wins over stale registry handles, including cascade members.
-        let registered = registry.keys().cloned().collect::<Vec<_>>();
-        let store = app.store.clone();
-        let deleted = tokio::task::spawn_blocking(move || {
-            let reader = store.reader()?;
-            registered
-                .into_iter()
-                .filter_map(|id| match reader.session_deleted(&id) {
-                    Ok(true) => Some(Ok(id)),
-                    Ok(false) => None,
-                    Err(error) => Some(Err(error)),
-                })
-                .collect::<boblm_store::Result<Vec<_>>>()
-        })
-        .await
-        .map_err(ApiError::internal)??;
-        for id in deleted {
-            if let Some(session) = registry.remove(&id) {
-                let _ = session.handle().delete().await;
-            }
-        }
-        drop(registry);
-        app.remove_deleted_uploads().await?;
-        return Ok(());
-    }
-    let store = app.store.clone();
-    let root = session_id.clone();
-    let subagents = tokio::task::spawn_blocking(move || store.reader()?.subagents_of_root(&root))
-        .await
-        .map_err(ApiError::internal)??;
-    // Agent deletion commits its guards and cascade atomically. Keep the owner
-    // command sequence compatible with runners from earlier releases.
-    for subagent in &subagents {
-        if let Some(session) = registry.get(subagent) {
-            let prepared = if agent.is_some() {
-                session.handle().prepare_delete().await
-            } else {
-                session.handle().delete().await
-            };
-            if let Err(error) = prepared {
-                for id in &subagents {
-                    if let Some(child) = registry.get(id) {
-                        let _ = child.handle().cancel_prepared_deletion().await;
-                    }
-                }
-                return Err(error.into());
-            }
-        }
-        if agent.is_none() {
-            registry.remove(subagent);
+    let (finished, completion) = watch::channel(false);
+    let deletion = Arc::new(ChatDeletion {
+        agent: agent.cloned(),
+        finished: completion,
+    });
+    let mut runners = BTreeMap::new();
+    for id in reserved() {
+        registry.deleting.insert(id.clone(), deletion.clone());
+        if let Some(runner) = registry.running.remove(id) {
+            runners.insert(id.clone(), runner);
         }
     }
-    if let Some(session) = registry.get(&session_id) {
-        let deleted = if let Some(agent) = agent {
-            session
-                .handle()
-                .delete_by_agent(&agent.request_id, &agent.caller, &agent.session_id_prefix)
-                .await
-        } else {
-            session.handle().delete().await
-        };
-        if let Err(error) = deleted {
-            for id in &subagents {
-                if let Some(child) = registry.get(id) {
+    drop(registry);
+
+    let result = if already_deleted {
+        for (_, runner) in std::mem::take(&mut runners) {
+            let _ = runner.handle().delete().await;
+        }
+        Ok(())
+    } else {
+        let result = delete_reserved_chats(app, &session_id, &related, agent, &mut runners).await;
+        if result.is_err() {
+            for id in &related {
+                if let Some(child) = runners.get(id) {
                     let _ = child.handle().cancel_prepared_deletion().await;
                 }
             }
-            return Err(error.into());
         }
-        registry.remove(&session_id);
+        result
+    };
+
+    let mut registry = app.sessions.lock().await;
+    registry.running.append(&mut runners);
+    for id in reserved() {
+        registry.deleting.remove(id);
+    }
+    finished.send_replace(true);
+    drop(registry);
+    result?;
+    app.remove_deleted_uploads().await?;
+    Ok(())
+}
+
+async fn delete_reserved_chats(
+    app: &App,
+    session_id: &str,
+    subagents: &[String],
+    agent: Option<&boblm_store::AgentDeletionReceipt>,
+    runners: &mut BTreeMap<String, RunningSession>,
+) -> Result<(), ApiError> {
+    // Agent deletion commits its guards and cascade atomically. Keep the owner
+    // command sequence compatible with runners from earlier releases.
+    for subagent in subagents {
+        if let Some(session) = runners.get(subagent) {
+            if agent.is_some() {
+                session.handle().prepare_delete().await?;
+            } else {
+                session.handle().delete().await?;
+                runners.remove(subagent);
+            }
+        }
+    }
+    if let Some(session) = runners.get(session_id) {
+        if let Some(agent) = agent {
+            session
+                .handle()
+                .delete_by_agent(&agent.request_id, &agent.caller, &agent.session_id_prefix)
+                .await?;
+        } else {
+            session.handle().delete().await?;
+        }
+        runners.remove(session_id);
         for subagent in subagents {
-            if let Some(session) = registry.get(&subagent)
+            if let Some(session) = runners.remove(subagent)
                 && let Err(error) = session.handle().delete().await
             {
                 eprintln!(
                     "session={subagent}: The chat was deleted after its agent stopped, but its runner did not confirm exit: {error}. Check its runner service."
                 );
             }
-            registry.remove(&subagent);
         }
     } else {
         let store = app.store.clone();
-        let id = session_id;
+        let id = session_id.to_owned();
         let deleted = tokio::task::spawn_blocking(move || store.reader()?.session_deleted(&id))
             .await
             .map_err(ApiError::internal)??;
@@ -1045,8 +1171,6 @@ async fn delete_chat_inner(
             ));
         }
     }
-    drop(registry);
-    app.remove_deleted_uploads().await?;
     Ok(())
 }
 async fn rename_session(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<CommandResponse> {

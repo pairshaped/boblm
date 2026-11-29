@@ -3,12 +3,14 @@ use axum::{
     body::Body,
     http::{Request, StatusCode},
 };
+use boblm_protocol::{Event, Priority};
 use boblm_runner::{Driver, DriverFactory};
 use boblm_server::app::App;
 use boblm_store::{Session, Store};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use std::{io, sync::Arc};
+use std::{io, sync::Arc, time::Duration};
+use tokio::sync::Notify;
 use tower::ServiceExt;
 
 const TOKEN: &str = "agent-deletion-test-owner-token";
@@ -78,6 +80,213 @@ async fn call(router: &axum::Router, caller: &str, prefix: &str, request: &str) 
 }
 fn text(reply: &Value) -> &str {
     reply["result"]["content"][0]["text"].as_str().unwrap()
+}
+
+#[derive(Clone, Default)]
+struct SlowShutdown {
+    input: Arc<Notify>,
+    stopping: Arc<Notify>,
+    finish: Arc<Notify>,
+}
+
+#[async_trait]
+impl DriverFactory for SlowShutdown {
+    async fn spawn(&self, session: &Session) -> io::Result<Box<dyn Driver>> {
+        assert_eq!(session.id, CHILD);
+        Ok(Box::new(self.clone()))
+    }
+}
+
+#[async_trait]
+impl Driver for SlowShutdown {
+    async fn send(&mut self, _: &str, _: &str, _: Option<Priority>) -> io::Result<()> {
+        self.input.notify_one();
+        Ok(())
+    }
+
+    async fn next_event(&mut self) -> Option<Event> {
+        std::future::pending().await
+    }
+
+    async fn configure(&mut self, _: &str, _: Option<&str>, _: Option<&str>) -> io::Result<()> {
+        Ok(())
+    }
+
+    async fn abort(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    async fn shutdown(&mut self) -> io::Result<()> {
+        self.stopping.notify_one();
+        self.finish.notified().await;
+        Ok(())
+    }
+}
+
+async fn command(router: &axum::Router, name: &str, body: Value) -> (StatusCode, Value) {
+    let response = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/commands/{name}"))
+                .header("Authorization", format!("Bearer {TOKEN}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap())
+}
+
+const DELETION_TEST_DEADLINE: Duration = Duration::from_secs(2);
+
+async fn running_child(store: &Store) -> (Arc<App>, axum::Router, SlowShutdown) {
+    child(store);
+    let shutdown = SlowShutdown::default();
+    let app = App::open(store.clone(), Arc::new(shutdown.clone()), TOKEN.into())
+        .await
+        .unwrap();
+    let router = app.router(None);
+    let (status, reply) = command(
+        &router,
+        "sendMessage",
+        json!({"sessionId":CHILD, "messageId":uuid::Uuid::new_v4().to_string(), "content":"Start the child"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    tokio::time::timeout(DELETION_TEST_DEADLINE, shutdown.input.notified())
+        .await
+        .expect("the fake child should receive input");
+    // Mark the rows archived while the fake provider is attached so its shutdown
+    // pauses the actual Delete command.
+    for id in ["root", CHILD] {
+        store.set_archived(id, true).unwrap();
+    }
+    (app, router, shutdown)
+}
+
+#[tokio::test]
+async fn slow_chat_deletion_keeps_other_chats_responsive_and_blocks_its_cascade() {
+    let (_temp, store) = fixture();
+    let (app, router, shutdown) = running_child(&store).await;
+    let deadline = DELETION_TEST_DEADLINE;
+    let delete_router = router.clone();
+    let deletion = tokio::spawn(async move {
+        command(&delete_router, "deleteSession", json!({"sessionId":"root"})).await
+    });
+    tokio::time::timeout(deadline, shutdown.stopping.notified())
+        .await
+        .expect("the cascade should reach the fake child");
+
+    let (status, list) =
+        tokio::time::timeout(deadline, command(&router, "listSessions", json!({})))
+            .await
+            .expect("the chat list should respond while the cascade is paused");
+    assert_eq!(status, StatusCode::OK, "{list}");
+    let mut ids: Vec<_> = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|session| session["sessionId"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(ids, ["caller", "foreign", "target"]);
+
+    for (name, id) in [
+        ("reopenSession", "root"),
+        ("archiveSession", CHILD),
+        ("deleteSession", "root"),
+        ("deleteSession", CHILD),
+    ] {
+        let (status, reply) =
+            tokio::time::timeout(deadline, command(&router, name, json!({"sessionId":id})))
+                .await
+                .expect("commands for a chat being deleted should return promptly");
+        assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+        assert!(
+            reply["message"].as_str().unwrap().contains("being deleted"),
+            "{reply}"
+        );
+    }
+    let project = store
+        .reader()
+        .unwrap()
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|session| session.id == CHILD)
+        .unwrap()
+        .project_id
+        .unwrap();
+    let (status, reply) = tokio::time::timeout(
+        deadline,
+        command(
+            &router,
+            "createSession",
+            json!({"sessionId":CHILD, "projectId":project, "model":"sonnet"}),
+        ),
+    )
+    .await
+    .expect("a create retry for the child should return promptly");
+    assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+    assert_eq!(reply["code"], "chat_deleting");
+    assert!(!deletion.is_finished());
+    shutdown.finish.notify_one();
+    let (status, reply) = tokio::time::timeout(deadline, deletion)
+        .await
+        .expect("the cascade should finish after the child exits")
+        .unwrap();
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn refused_agent_deletion_restores_the_root_and_releases_the_prepared_child() {
+    let (_temp, store) = fixture();
+    let (app, router, shutdown) = running_child(&store).await;
+    let delete_router = router.clone();
+    let deletion = tokio::spawn(async move {
+        call(
+            &delete_router,
+            "caller",
+            "root",
+            &uuid::Uuid::new_v4().to_string(),
+        )
+        .await
+    });
+    tokio::time::timeout(DELETION_TEST_DEADLINE, shutdown.stopping.notified())
+        .await
+        .expect("the child should stop during preparation");
+
+    store
+        .ask("late-question", "root", "Keep this?", &[], 3)
+        .unwrap();
+    shutdown.finish.notify_one();
+    let reply = tokio::time::timeout(DELETION_TEST_DEADLINE, deletion)
+        .await
+        .expect("the root should recheck the deletion guards")
+        .unwrap();
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert!(
+        text(&reply).contains("unanswered owner question"),
+        "{reply}"
+    );
+
+    // Rename is refused by a prepared runner, even after its provider has stopped.
+    for id in ["root", CHILD] {
+        let (status, reply) = command(
+            &router,
+            "renameSession",
+            json!({"sessionId":id, "name":"Still here"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+    }
+    app.shutdown().await.unwrap();
 }
 
 #[tokio::test]

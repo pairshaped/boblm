@@ -1,5 +1,6 @@
 //! Subagent lifetime: the idle archive backstop and the archived-subagent prune (ADR 0043).
 use crate::app::{ApiError, App};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 fn millis(duration: std::time::Duration) -> i64 {
@@ -23,7 +24,7 @@ impl App {
     /// Run the backstop archive and, at most once per interval, the prune.
     /// Returns how many subagents were archived and how many were deleted.
     pub(crate) async fn sweep_subagent_lifetime(
-        &self,
+        self: &Arc<Self>,
         now: i64,
     ) -> Result<(usize, usize), ApiError> {
         let archived = self.archive_idle_subagents(now).await?;
@@ -83,7 +84,7 @@ impl App {
         Ok(archived)
     }
 
-    async fn prune_archived_subagents(&self, now: i64) -> Result<usize, ApiError> {
+    async fn prune_archived_subagents(self: &Arc<Self>, now: i64) -> Result<usize, ApiError> {
         let next = self.subagent_prune_at.load(Ordering::Relaxed);
         if now < next {
             return Ok(0);

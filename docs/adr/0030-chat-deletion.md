@@ -30,6 +30,13 @@ preparation is harmless, and an owner reopen releases an abandoned preparation.
 Owner deletion keeps its existing command sequence and permissions, including
 deletion with unanswered questions.
 
+The server reserves the target and its subagents in the session registry, then
+releases the registry lock before contacting the runners. Other chats stay
+available. Commands for a reserved chat report that deletion is in progress,
+and the chat list omits it. If deletion fails, the server restores the runner
+entries for chats it did not confirm deleted. Deletion is refused while any chat in the set
+is moving to another Claude account.
+
 The guarded deletion and child preparation actions need the current runner code.
 Older persistent runners keep supporting owner deletion. Restart those runners
 when their work is safe to interrupt before using agent deletion (ADR 0040).
@@ -40,7 +47,9 @@ An agent supplies a fresh requestId UUID. Its receipt records the bound caller,
 original prefix and resolved chat ID in the deletion transaction. An identical
 retry returns the same receipt, even after a restart or when the prefix later
 matches a different chat. Reuse by another caller or with another prefix is
-refused. HTTP disconnection does not cancel deletion or upload cleanup.
+refused. An identical retry can wait for an in-progress deletion without
+holding the registry lock. HTTP disconnection does not cancel deletion or
+upload cleanup.
 
 Agents should delete only finished chats whose history is no longer needed.
 Deletion permanently removes BobLM's history, uploads and stored transcripts.
