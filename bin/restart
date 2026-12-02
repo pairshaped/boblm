@@ -6,6 +6,8 @@
 #   bin/restart --force        restart even if chats are busy
 #   bin/restart --detach SECS  run the same command later in the background, so
 #                              the chat that asked can finish its reply first
+#   bin/restart --allow-stale  restart even if the installed binary is not this checkout's HEAD
+# Every form first refuses a binary that was not built from a clean checkout of HEAD.
 set -euo pipefail
 
 db=${BOBLM_DB:-$HOME/.local/share/boblm/boblm.sqlite}
@@ -16,10 +18,11 @@ unit=${BOBLM_UNIT:-boblm}
 settle=${BOBLM_SETTLE:-3}
 wait_secs=0
 force=0
+allow_stale=0
 detach=
 
 usage() {
-  echo "Usage: bin/restart [--wait SECONDS] [--force] [--detach SECONDS]" >&2
+  echo "Usage: bin/restart [--wait SECONDS] [--force] [--allow-stale] [--detach SECONDS]" >&2
   exit 2
 }
 
@@ -33,9 +36,43 @@ while (($#)); do
     --wait) number "$1" "${2:-}"; wait_secs=$2; shift 2 ;;
     --detach) number "$1" "${2:-}"; detach=$2; shift 2 ;;
     --force) force=1; shift ;;
+    --allow-stale) allow_stale=1; shift ;;
     *) usage ;;
   esac
 done
+
+# The binary the unit runs must have been built from a clean checkout of this repo's HEAD,
+# or a restart quietly brings an old build back (ADR 0014). --force does not skip this.
+check_binary() {
+  local repo head bin report commit
+  repo=$(dirname "$(readlink -f "$0")")
+  head=$(git -C "$repo" rev-parse HEAD 2>/dev/null) || {
+    echo "Not restarting: cannot read this checkout's HEAD commit in $repo. Run from a git checkout, or use --allow-stale." >&2
+    return 1
+  }
+  bin=$(systemctl --user show "$unit" --property=ExecStart --value 2>/dev/null \
+    | sed -n 's/^{ path=\([^ ;]*\) ;.*/\1/p' | head -n1)
+  bin=${bin:-$HOME/.local/bin/boblm}
+  local fix="Build and install the current commit with: (cd web && npm run build) && cargo build -j4 --release --workspace && install -m 755 target/release/boblm $bin.new && mv $bin.new $bin (or use --allow-stale to restart the old build on purpose)."
+  report=$("$bin" version 2>/dev/null) || report=
+  read -r _ commit flag <<<"$report"
+  if [[ -z ${commit:-} || $commit == unknown ]]; then
+    echo "Not restarting: the installed binary $bin cannot report which commit it was built from, so it may be an old build. $fix" >&2
+    return 1
+  fi
+  if [[ ${flag:-} == "(dirty)" ]]; then
+    echo "Not restarting: the installed binary $bin was built from commit $commit with uncommitted changes, so it matches no commit. $fix" >&2
+    return 1
+  fi
+  # A later commit that touches no build input (docs, Beans) leaves the binary current.
+  if [[ $commit != "$head" ]] && ! git -C "$repo/.." diff --quiet "$commit" "$head" -- \
+      crates web Cargo.toml Cargo.lock 2>/dev/null; then
+    echo "Not restarting: the installed binary $bin is commit $commit but this checkout is at $head, and the build inputs differ. $fix" >&2
+    return 1
+  fi
+}
+
+if ((!allow_stale)); then check_binary || exit 1; fi
 
 if [[ -n $detach ]]; then
   rest=()

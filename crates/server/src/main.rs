@@ -21,6 +21,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = std::env::args().skip(1).collect::<Vec<_>>();
+    if let [command] = args.as_slice()
+        && (command == "version" || command == "--version")
+    {
+        // bin/restart parses this line: the commit, then "(dirty)" for a modified tree.
+        let dirty = if env!("BOBLM_BUILD_DIRTY") == "true" {
+            " (dirty)"
+        } else {
+            ""
+        };
+        println!("boblm {}{dirty}", env!("BOBLM_BUILD_COMMIT"));
+        return Ok(());
+    }
     if let [command, flag, path, session_flag, session] = args.as_slice()
         && command == "session-runner"
         && flag == "--config"
@@ -74,7 +86,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         {
             (command, PathBuf::from(path))
         }
-        _ => return Err("usage: boblm {init|serve} [--config PATH]".into()),
+        _ => return Err("usage: boblm {init|serve|version} [--config PATH]".into()),
     };
     if command == "init" {
         let config = config::init(&path)?;

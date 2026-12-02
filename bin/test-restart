@@ -10,6 +10,7 @@ mkdir -p "$work/bin"
 cat > "$work/bin/systemctl" <<SH
 #!/usr/bin/env bash
 if [[ \$* == *MainPID* ]]; then echo 123; exit 0; fi
+if [[ \$* == *ExecStart* ]]; then echo "{ path=$work/boblm ; argv[]=$work/boblm serve ; ignore_errors=no }"; exit 0; fi
 echo "\$*" >> "$work/calls"
 SH
 chmod +x "$work/bin/systemctl"
@@ -26,6 +27,16 @@ sqlite3 "$BOBLM_DB" "
     ('b', 1, 'state_summary', '{\"turnActive\":true,\"dispatching\":0,\"stopping\":false}'),
     ('b', 2, 'state_summary', '{\"turnActive\":false,\"dispatching\":0,\"stopping\":false}'),
     ('c', 1, 'state_summary', '{\"turnActive\":true,\"dispatching\":0,\"stopping\":false}');" >/dev/null
+# A fake installed binary that reports whatever $work/version holds; the check compares it
+# with this checkout's HEAD.
+head=$(git -C "$here" rev-parse HEAD)
+cat > "$work/boblm" <<SH
+#!/usr/bin/env bash
+[[ -f "$work/version" ]] || exit 2
+[[ \$1 == version ]] && cat "$work/version"
+SH
+chmod +x "$work/boblm"
+echo "boblm $head" > "$work/version"
 calls() { cat "$work/calls" 2>/dev/null || true; }
 
 # A busy chat blocks the restart, and only that chat is named.
@@ -123,5 +134,55 @@ grep -q 'restart boblm' "$work/calls" || fail "persistent server should restart 
 kill "$proof_pid"
 wait "$proof_pid" 2>/dev/null || true
 proof_pid=
+
+# A stale, dirty or version-less binary is refused, even with --force, before anything runs.
+check_refused() {
+  rm -f "$work/calls"
+  out=$("$here/restart" --force 2>&1) && fail "$1 must refuse"
+  grep -q "$2" <<<"$out" || fail "$1 should explain itself: $out"
+  grep -q "cargo build -j4 --release" <<<"$out" || fail "$1 should print the fix"
+  "$here/restart" --detach 0 --force >/dev/null 2>&1 && fail "$1 must refuse --detach"
+  [[ -z $(calls) ]] || fail "systemctl must not run when $1 is refused"
+}
+echo "boblm 0000000000000000000000000000000000000000" > "$work/version"
+check_refused "another commit" "is commit 0000000000000000000000000000000000000000 but this checkout is at $head"
+echo "boblm $head (dirty)" > "$work/version"
+check_refused "a dirty build" "uncommitted changes"
+rm -f "$work/version"
+check_refused "a binary without version support" "cannot report"
+echo "boblm unknown" > "$work/version"
+check_refused "an unknown commit" "cannot report"
+"$here/restart" --force --allow-stale >/dev/null || fail "--allow-stale should restart an older build"
+grep -q "restart boblm" <<<"$(calls)" || fail "--allow-stale should restart the unit"
+echo "boblm $head" > "$work/version"
+rm -f "$work/calls"
+"$here/restart" --force >/dev/null || fail "the current commit should restart"
+grep -q "restart boblm" <<<"$(calls)" || fail "the current commit should restart the unit"
+
+# An older binary stays current when later commits touch no build input, and is refused
+# once they do. This needs its own repository, so copy the script into one.
+repo="$work/repo"
+mkdir -p "$repo/bin" "$repo/crates" "$repo/docs"
+cp "$here/restart" "$repo/bin/restart"
+git -C "$repo" init -q
+git -C "$repo" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m base
+echo one > "$repo/crates/lib.rs"
+git -C "$repo" add -A
+git -C "$repo" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid commit -q -m code
+built=$(git -C "$repo" rev-parse HEAD)
+echo notes > "$repo/docs/notes.md"
+git -C "$repo" add -A
+git -C "$repo" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid commit -q -m docs
+echo "boblm $built" > "$work/version"
+rm -f "$work/calls"
+"$repo/bin/restart" --force >/dev/null || fail "a docs-only commit after the build should not make it stale"
+grep -q "restart boblm" <<<"$(calls)" || fail "a docs-only commit should still restart the unit"
+echo two > "$repo/crates/lib.rs"
+git -C "$repo" add -A
+git -C "$repo" -c core.hooksPath=/dev/null -c user.name=t -c user.email=t@example.invalid commit -q -m more-code
+rm -f "$work/calls"
+out=$("$repo/bin/restart" --force 2>&1) && fail "a code commit after the build must refuse"
+grep -q "build inputs differ" <<<"$out" || fail "the refusal should name the build inputs: $out"
+[[ -z $(calls) ]] || fail "systemctl must not run when a code commit makes the build stale"
 
 echo "restart tests passed"

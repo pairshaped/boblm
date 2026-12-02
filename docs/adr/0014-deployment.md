@@ -40,6 +40,26 @@ waits for legacy chats to become idle; `--force` explicitly interrupts a legacy
 server's work; `--detach SECONDS` schedules the same command separately. The
 first rollout from a legacy release still stops the agents it owns.
 
+The service runs the installed binary named by the unit's `ExecStart`, normally
+`~/.local/bin/boblm`. Install a release by building the web assets it embeds, then the
+binary, and replacing the file atomically:
+
+    (cd web && npm run build)
+    cargo build -j4 --release --workspace
+    install -m 755 target/release/boblm ~/.local/bin/boblm.new
+    mv ~/.local/bin/boblm.new ~/.local/bin/boblm
+
+The binary records the git commit it was built from, and whether its build inputs (`crates`,
+`web`, `Cargo.toml`, `Cargo.lock`) had uncommitted changes, in `crates/server/build.rs`; `boblm version` (or `--version`) prints `boblm COMMIT`,
+with ` (dirty)` appended for a modified tree, or `boblm unknown` when built outside a git
+checkout. Cargo reruns the build script when HEAD, its branch ref, the index or the source
+trees change. Before restarting, `bin/restart` runs the unit's binary with `version` and
+refuses, with a plain-English message and the install commands, when the build inputs at its
+commit differ from the checkout's HEAD, the build was dirty, or the binary cannot report a
+commit. A later commit that touches only docs or Beans leaves the binary current. `--allow-stale`
+skips this check to restart an older build on purpose. `--force` only concerns busy chats and
+never skips it. `--detach` checks up front and again when the delayed restart fires.
+
 Work on BobLM itself runs against a separate dev instance, not the real server, so testing never targets real chats. `bin/dev-instance start|restart|stop|status|token` builds
 the web assets and the server, then runs `boblm serve` with its own config: its own port
 (3017 by default), token and database under `$HOME/.local/share/boblm-dev/NAME`, never the live
