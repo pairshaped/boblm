@@ -16,7 +16,7 @@ SELECT COUNT(*) FROM schedules WHERE session = @session AND state = 'active';
 -- func: due
 SELECT s.id, s.session, s.prompt, s.arguments, s.interval_ms, s.next_run_at, s.ends_at, s.max_runs, s.runs, s.skipped, s.last_run_at, s.state, s.created_at
 FROM schedules s JOIN sessions ON sessions.id = s.session
-WHERE s.state = 'active' AND s.next_run_at <= @now AND sessions.archived = 0
+WHERE s.state = 'active' AND s.next_run_at <= @now AND (sessions.archived = 0 OR s.interval_ms IS NULL)
 ORDER BY s.next_run_at, s.id;
 
 -- func: advance

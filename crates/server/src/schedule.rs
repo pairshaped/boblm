@@ -281,8 +281,8 @@ pub(crate) fn derived_uuid(seed: &str) -> String {
     uuid::Uuid::from_bytes(bytes).hyphenated().to_string()
 }
 
-/// What the chat and the agent see.
-pub fn prompt_text(schedule: &Schedule) -> String {
+/// What the chat and the agent see. `reopened` says the one-shot reopened an archived chat.
+pub fn prompt_text(schedule: &Schedule, reopened: bool) -> String {
     let heading = match schedule.interval_ms {
         Some(ms) => format!(
             "{} (every {}):",
@@ -291,7 +291,12 @@ pub fn prompt_text(schedule: &Schedule) -> String {
         ),
         None => format!("{}:", boblm_runner::SCHEDULED_PREFIX),
     };
-    format!("{heading}\n\n{}", schedule.prompt)
+    let note = if reopened {
+        "This chat was archived. BobLM reopened it because this one-time schedule came due.\n\n"
+    } else {
+        ""
+    };
+    format!("{heading}\n\n{note}{}", schedule.prompt)
 }
 
 /// The next run after `occurrence`, or None when the schedule is finished. Occurrences that
@@ -505,9 +510,31 @@ impl App {
                 }
             }
             _ => {
-                // A one-shot is sent whatever the chat is doing; it queues for idle.
+                // A one-shot is sent whatever the chat is doing; it queues for idle. It is a
+                // commitment to act at that time, so it reopens an archived chat (ADR 0022).
+                let reopened = match handle.status().await {
+                    Ok(status) if status.archived => {
+                        if let Err(error) = handle.archive(false).await {
+                            eprintln!(
+                                "server: could not reopen the archived chat for scheduled prompt {}: {error}. It will be tried again on the next tick.",
+                                schedule.id
+                            );
+                            return Ok(false);
+                        }
+                        true
+                    }
+                    Ok(_) => false,
+                    Err(error) => {
+                        eprintln!(
+                            "server: could not read the chat's state for scheduled prompt {}: {error}. It will be tried again on the next tick.",
+                            schedule.id
+                        );
+                        return Ok(false);
+                    }
+                };
                 let id = message_id(&schedule.id, occurrence);
-                if let Err(error) = handle.send_automated(&id, &prompt_text(&schedule)).await {
+                let text = prompt_text(&schedule, reopened);
+                if let Err(error) = handle.send_automated(&id, &text).await {
                     eprintln!(
                         "server: could not send scheduled prompt {}: {error}",
                         schedule.id
@@ -752,12 +779,15 @@ mod tests {
     #[test]
     fn the_heading_says_where_a_prompt_came_from() {
         let mut s = repeating(0, None, None);
-        assert_eq!(prompt_text(&s), "Scheduled prompt (every 1 minute):\n\ngo");
+        assert_eq!(
+            prompt_text(&s, false),
+            "Scheduled prompt (every 1 minute):\n\ngo"
+        );
         s.interval_ms = Some(90 * 60_000);
-        assert!(prompt_text(&s).starts_with("Scheduled prompt (every 90 minutes):"));
+        assert!(prompt_text(&s, false).starts_with("Scheduled prompt (every 90 minutes):"));
         s.interval_ms = Some(2 * 3_600_000);
-        assert!(prompt_text(&s).starts_with("Scheduled prompt (every 2 hours):"));
+        assert!(prompt_text(&s, false).starts_with("Scheduled prompt (every 2 hours):"));
         s.interval_ms = None;
-        assert_eq!(prompt_text(&s), "Scheduled prompt:\n\ngo");
+        assert_eq!(prompt_text(&s, false), "Scheduled prompt:\n\ngo");
     }
 }

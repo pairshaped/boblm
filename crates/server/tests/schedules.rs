@@ -317,7 +317,31 @@ async fn downtime_is_not_made_up_for_repeating_schedules_and_limits_late_one_sho
 }
 
 #[tokio::test]
-async fn schedules_pause_while_archived_and_resume_on_reopen() {
+async fn a_due_one_shot_reopens_its_archived_chat_and_says_so() {
+    let mut f = fixture().await;
+    f.app
+        .schedule_prompt("s", args(ID1, |a| a.in_minutes = Some(1)), NOW)
+        .await
+        .unwrap();
+    let handle = f.app.handle_for_tests("s").await;
+    handle.archive(true).await.unwrap();
+    assert_eq!(f.app.run_due_schedules(NOW + 2 * MIN).await.unwrap(), 1);
+    let sent = f.next().await.content;
+    assert!(sent.starts_with("Scheduled prompt:"), "{sent}");
+    assert!(
+        sent.contains("reopened"),
+        "the prompt says why the chat reopened: {sent}"
+    );
+    assert!(sent.ends_with("keep going"), "{sent}");
+    assert!(
+        !handle.status().await.unwrap().archived,
+        "the chat is open again"
+    );
+    assert_eq!(f.list("s").await[0]["state"], "done");
+}
+
+#[tokio::test]
+async fn a_one_shot_too_late_leaves_its_archived_chat_archived() {
     let mut f = fixture().await;
     f.app
         .schedule_prompt("s", args(ID1, |a| a.in_minutes = Some(1)), NOW)
@@ -326,15 +350,50 @@ async fn schedules_pause_while_archived_and_resume_on_reopen() {
     let handle = f.app.handle_for_tests("s").await;
     handle.archive(true).await.unwrap();
     assert_eq!(
-        f.app.run_due_schedules(NOW + 2 * MIN).await.unwrap(),
-        0,
-        "archived chats are not scheduled"
+        f.app.run_due_schedules(NOW + 3 * 60 * MIN).await.unwrap(),
+        1
     );
     f.nothing().await;
+    assert!(handle.status().await.unwrap().archived);
+    assert_eq!(f.list("s").await[0]["state"], "missed");
+}
+
+#[tokio::test]
+async fn repeating_schedules_pause_while_archived_and_resume_on_reopen() {
+    let mut f = fixture().await;
+    f.app
+        .schedule_prompt(
+            "s",
+            args(ID1, |a| {
+                a.in_minutes = Some(1);
+                a.every_minutes = Some(1);
+            }),
+            NOW,
+        )
+        .await
+        .unwrap();
+    let handle = f.app.handle_for_tests("s").await;
+    handle.archive(true).await.unwrap();
+    assert_eq!(
+        f.app.run_due_schedules(NOW + MIN).await.unwrap(),
+        0,
+        "archived chats are not sent repeating prompts"
+    );
+    f.nothing().await;
+    assert!(
+        handle.status().await.unwrap().archived,
+        "and are not reopened"
+    );
     assert_eq!(f.list("s").await[0]["state"], "active");
     handle.archive(false).await.unwrap();
-    assert_eq!(f.app.run_due_schedules(NOW + 3 * MIN).await.unwrap(), 1);
-    assert!(f.next().await.content.starts_with("Scheduled prompt:"));
+    // Reopened within the on-time slack, the same occurrence is sent.
+    assert_eq!(f.app.run_due_schedules(NOW + MIN + 1000).await.unwrap(), 1);
+    assert!(
+        f.next()
+            .await
+            .content
+            .starts_with("Scheduled prompt (every")
+    );
 }
 
 #[tokio::test]

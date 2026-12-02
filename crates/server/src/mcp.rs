@@ -1018,7 +1018,7 @@ impl Peers {
         }.await)
     }
     #[tool(
-        description = "Schedule a prompt for THIS session, once or repeating. The prompt is sent to this chat as an ordinary message headed \"Scheduled prompt\" and waits for the chat to be idle; it never interrupts a running turn. Give a fresh scheduleId UUID and the prompt. Choose the first run with at (RFC 3339, e.g. 2026-10-22T14:30:00-04:00) or inMinutes. Add everyMinutes (at least 1) to repeat, optionally with endAt or maxRuns. A repeating schedule skips a run that comes due while the chat is busy, so nudges never pile up; a one-shot always waits its turn. Schedules pause while the chat is archived and are not made up after downtime. A chat may hold 20 active schedules. Reusing a scheduleId with identical arguments returns the same schedule."
+        description = "Schedule a prompt for THIS session, once or repeating. The prompt is sent to this chat as an ordinary message headed \"Scheduled prompt\" and waits for the chat to be idle; it never interrupts a running turn. Give a fresh scheduleId UUID and the prompt. Choose the first run with at (RFC 3339, e.g. 2026-10-22T14:30:00-04:00) or inMinutes. Add everyMinutes (at least 1) to repeat, optionally with endAt or maxRuns. A repeating schedule skips a run that comes due while the chat is busy, so nudges never pile up; a one-shot always waits its turn. Repeating schedules pause while the chat is archived; a due one-shot reopens an archived chat and says so. Missed runs are not made up after downtime. A chat may hold 20 active schedules. Reusing a scheduleId with identical arguments returns the same schedule."
     )]
     async fn schedule_prompt(
         &self,

@@ -50,8 +50,13 @@ retries, or reopens the chat.
 
 ## Downtime, archive and missed runs
 
-Archived chats are not scheduled. When the server starts, or a chat is reopened, anything
-overdue is settled before firing resumes: a repeating schedule that missed its time
+Repeating schedules do not run in archived chats; archiving is how the owner stops nudges and
+polling loops. A one-shot is a commitment to act at a set time, so when it comes due in an
+archived chat the scheduler reopens the chat, then sends the prompt with a line saying the
+chat was reopened for it. The open-chat caps do not block that reopen: like an owner action,
+it was asked for in advance. A one-shot past its grace period is marked `missed` and leaves the
+chat archived. Deleting a chat still deletes its schedules. When the server starts, or a chat
+is reopened, anything overdue is settled before firing resumes: a repeating schedule that missed its time
 (by more than SCHEDULE_ON_TIME_SLACK) continues at its next future occurrence and does not
 catch up; a one-shot at most SCHEDULE_MISSED_GRACE (one hour) overdue fires once, and an
 older one is marked `missed` and not sent. A repeating schedule ends as `done` after its
