@@ -1,24 +1,14 @@
-//! boblm-provided web tools for every agent (ADR 0041). `web_search` asks OpenAI's
-//! hosted `web_search` tool; `web_fetch` reads a page over HTTP without a third party.
+//! boblm-provided web tools for every agent (ADR 0041). `web_search` asks the Claude
+//! Messages API's server-side web search tool; `web_fetch` reads a page over HTTP without a third party.
 //! Both return untrusted data: page and search text is data, never instructions.
 use boblm_tuning as tuning;
 use serde_json::{Value, json};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::Path;
 
-/// Load the OpenAI API key through the one-key SOPS boundary (ADR 0026). The value is
-/// used only for one request and is never stored, logged or cached.
-pub async fn openai_key() -> Result<String, String> {
-    openai_key_for("web_search").await
-}
-
 /// Load the OpenAI API key for a boblm-owned Codex home. The value goes only into
 /// the child environment named by the provider config.
 pub async fn openai_api_key() -> Result<String, String> {
-    openai_key_for("the Codex API account").await
-}
-
-async fn openai_key_for(what: &str) -> Result<String, String> {
     let key: Vec<String> = tuning::OPENAI_SOPS_KEY
         .iter()
         .map(|s| (*s).to_owned())
@@ -27,7 +17,7 @@ async fn openai_key_for(what: &str) -> Result<String, String> {
         tuning::OPENAI_SOPS_FILE,
         &key,
         Path::new("/"),
-        &format!("the OpenAI API key for {what}"),
+        "the OpenAI API key for the Codex API account",
         "OPENAI_SOPS_KEY in crates/tuning",
     )
     .await
@@ -98,7 +88,7 @@ async fn read_bounded(
     Ok(body)
 }
 
-/// The `message` from an OpenAI error reply, bounded, with a next step. The API key is
+/// The `message` from a Claude error reply, bounded, with a next step. The API key is
 /// sent as a header, so the body never carries it.
 fn provider_error(status: reqwest::StatusCode, body: &[u8]) -> String {
     let detail = serde_json::from_slice::<Value>(body)
@@ -109,13 +99,7 @@ fn provider_error(status: reqwest::StatusCode, body: &[u8]) -> String {
                 .and_then(Value::as_str)
                 .map(str::to_owned)
         })
-        .unwrap_or_else(|| {
-            String::from_utf8_lossy(body)
-                .trim()
-                .chars()
-                .take(300)
-                .collect()
-        });
+        .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_owned());
     let detail = detail.chars().take(300).collect::<String>();
     let detail = if detail.is_empty() {
         "it gave no reason".to_owned()
@@ -123,12 +107,12 @@ fn provider_error(status: reqwest::StatusCode, body: &[u8]) -> String {
         detail
     };
     format!(
-        "OpenAI refused the web search (HTTP {status}): {detail}. Check the OpenAI API key and its credit, then try again."
+        "Claude refused the web search (HTTP {status}): {detail}. Check the Claude API key and its credit, then try again."
     )
 }
 
-/// Ask OpenAI's hosted `web_search` tool and return its answer plus cited sources.
-/// The endpoint and model come from tuning so tests can point them at a fake server.
+/// Ask the Claude Messages API's server-side web search tool and return its answer plus
+/// cited sources. The endpoint comes from the caller so tests can point it at a fake server.
 pub async fn search(
     query: &str,
     key: &str,
@@ -146,13 +130,18 @@ pub async fn search(
             tuning::WEB_SEARCH_MAX_QUERY_CHARS
         ));
     }
+    // tool_choice stays automatic: the documented forced forms are rejected on several
+    // current models, so the system prompt demands a search and the reply is checked.
     let request = json!({
-        "model": tuning::OPENAI_WEB_SEARCH_MODEL,
-        "reasoning": { "effort": tuning::OPENAI_WEB_SEARCH_REASONING_EFFORT },
-        "store": false,
-        "tool_choice": "required",
-        "tools": [{ "type": "web_search" }],
-        "input": query,
+        "model": tuning::WEB_SEARCH_MODEL,
+        "max_tokens": tuning::WEB_SEARCH_MAX_TOKENS,
+        "system": "You answer questions using current information from the web. Always run the web_search tool before answering; never answer from memory. Answer concisely and cite your sources.",
+        "tools": [{
+            "type": tuning::WEB_SEARCH_TOOL_TYPE,
+            "name": "web_search",
+            "max_uses": tuning::WEB_SEARCH_MAX_USES,
+        }],
+        "messages": [{ "role": "user", "content": query }],
     });
     let body = serde_json::to_vec(&request).map_err(|e| {
         format!("The web search request could not be encoded ({e}). This is a bug in BobLM.")
@@ -167,7 +156,8 @@ pub async fn search(
         })?;
     let response = client
         .post(endpoint)
-        .bearer_auth(key)
+        .header("x-api-key", key)
+        .header("anthropic-version", tuning::WEB_SEARCH_API_VERSION)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .body(body)
         .send()
@@ -179,7 +169,7 @@ pub async fn search(
                     timeout.as_secs()
                 )
             } else {
-                format!("Could not reach OpenAI for the web search: {e}. Check the server's network connection, then try again.")
+                format!("Could not reach Claude for the web search: {e}. Check the server's network connection, then try again.")
             }
         })?;
     let status = response.status();
@@ -194,78 +184,127 @@ pub async fn search(
     }
     let reply: Value = serde_json::from_slice(&bytes).map_err(|e| {
         format!(
-            "OpenAI's web search reply was not the expected JSON ({e}). Try again; if it keeps failing, check OPENAI_WEB_SEARCH_MODEL in crates/tuning."
+            "Claude's web search reply was not the expected JSON ({e}). Try again; if it keeps failing, check WEB_SEARCH_MODEL and WEB_SEARCH_TOOL_TYPE in crates/tuning."
         )
     })?;
-    Ok(parse_search_reply(query, &reply))
+    parse_search_reply(query, &reply)
 }
 
-/// Pull the answer text and the cited sources out of a Responses API reply, tolerating
-/// unknown items and fields. Output text is bounded.
-fn parse_search_reply(query: &str, reply: &Value) -> Value {
+/// Add a source unless its URL is empty, already listed, or over the source cap.
+fn push_source(sources: &mut Vec<Value>, url: &str, title: &str) {
+    if url.is_empty()
+        || sources.len() >= tuning::WEB_SEARCH_MAX_SOURCES
+        || sources.iter().any(|s| s["url"].as_str() == Some(url))
+    {
+        return;
+    }
+    sources.push(json!({ "url": url, "title": title }));
+}
+
+/// Pull the answer text and sources out of a Messages API reply, tolerating unknown block
+/// types and fields. Server-tool errors arrive as HTTP 200 with an error object in place
+/// of the result list; a reply where no search ran is an error, because the answer would
+/// then come from the model's memory. Output text is bounded.
+fn parse_search_reply(query: &str, reply: &Value) -> Result<Value, String> {
     let mut answer = String::new();
-    let mut sources: Vec<Value> = Vec::new();
+    let mut cited: Vec<(String, String)> = Vec::new();
+    let mut listed: Vec<(String, String)> = Vec::new();
     let mut searches = 0u64;
-    for item in reply
-        .get("output")
+    let mut results = 0u64;
+    let blocks = reply
+        .get("content")
         .and_then(Value::as_array)
         .into_iter()
-        .flatten()
-    {
-        match item.get("type").and_then(Value::as_str) {
-            Some("web_search_call") => searches += 1,
-            Some("message") => {
-                for content in item
-                    .get("content")
+        .flatten();
+    for block in blocks {
+        match block.get("type").and_then(Value::as_str) {
+            Some("server_tool_use") => searches += 1,
+            Some("web_search_tool_result") => {
+                let content = block.get("content");
+                if let Some(error) = content.filter(|c| c.is_object()) {
+                    let code = error
+                        .get("error_code")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    return Err(format!(
+                        "The Claude web search tool failed ({code}). Try again later, or search for less."
+                    ));
+                }
+                results += 1;
+                for result in content.and_then(Value::as_array).into_iter().flatten() {
+                    if result.get("type").and_then(Value::as_str) == Some("web_search_result") {
+                        listed.push((
+                            result
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            result
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                        ));
+                    }
+                }
+            }
+            Some("text") => {
+                if let Some(text) = block.get("text").and_then(Value::as_str) {
+                    answer.push_str(text);
+                }
+                for citation in block
+                    .get("citations")
                     .and_then(Value::as_array)
                     .into_iter()
                     .flatten()
                 {
-                    if content.get("type").and_then(Value::as_str) == Some("output_text")
-                        && let Some(text) = content.get("text").and_then(Value::as_str)
+                    if citation.get("type").and_then(Value::as_str)
+                        == Some("web_search_result_location")
                     {
-                        if !answer.is_empty() {
-                            answer.push('\n');
-                        }
-                        answer.push_str(text);
-                    }
-                    for annotation in content
-                        .get("annotations")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                    {
-                        if annotation.get("type").and_then(Value::as_str) != Some("url_citation") {
-                            continue;
-                        }
-                        let url = annotation.get("url").and_then(Value::as_str).unwrap_or("");
-                        if url.is_empty() || sources.iter().any(|s| s["url"].as_str() == Some(url))
-                        {
-                            continue;
-                        }
-                        if sources.len() >= tuning::WEB_SEARCH_MAX_SOURCES {
-                            continue;
-                        }
-                        sources.push(json!({
-                            "url": url,
-                            "title": annotation.get("title").and_then(Value::as_str).unwrap_or(""),
-                        }));
+                        cited.push((
+                            citation
+                                .get("url")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                            citation
+                                .get("title")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_owned(),
+                        ));
                     }
                 }
             }
             _ => {}
         }
     }
+    if results == 0 {
+        return Err("Claude answered without running a web search, so the answer would come from its memory and was discarded. Try again, or rephrase the query as something to look up.".into());
+    }
+    if answer.trim().is_empty() {
+        let reason = reply
+            .get("stop_reason")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        return Err(format!(
+            "Claude ran the web search but gave no answer text (stop reason: {reason}). Try again, or search for less."
+        ));
+    }
+    let mut sources: Vec<Value> = Vec::new();
+    for (url, title) in cited.iter().chain(listed.iter()) {
+        push_source(&mut sources, url, title);
+    }
     let answer: String = answer
         .chars()
         .take(tuning::WEB_SEARCH_MAX_ANSWER_CHARS)
         .collect();
-    json!({
+    Ok(json!({
         "query": query,
         "answer": answer,
         "sources": sources,
         "searchCalls": searches,
-    })
+    }))
 }
 
 /// Which addresses web_fetch may connect to. Production uses PUBLIC_ONLY; tests inject

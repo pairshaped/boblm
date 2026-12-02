@@ -483,17 +483,10 @@ pub const OPENAI_API_TPM_BUDGET: f64 = 0.5;
 pub const OPENAI_API_TPM_LIMIT: u64 = 2_000_000;
 /// Rolling window for API token accounting and recently active reviewer reservations.
 pub const OPENAI_API_TPM_WINDOW: Duration = Duration::from_secs(60);
-/// Home-relative SOPS file holding the OpenAI API key used by web_search.
+/// Home-relative SOPS file holding the OpenAI API key used by the Codex API account.
 pub const OPENAI_SOPS_FILE: &str = "~/.config/sops/user-secrets.yaml";
 /// Object-key path extracted from OPENAI_SOPS_FILE, never the whole document.
 pub const OPENAI_SOPS_KEY: &[&str] = &["OPENAI_API_KEY"];
-/// Cheapest non-deprecated OpenAI model that supports the hosted web_search tool
-/// ($0.10 input and $0.50 output per million tokens at the time of writing).
-pub const OPENAI_WEB_SEARCH_MODEL: &str = "gpt-6-luna";
-/// Reasoning effort sent with a web_search request; low keeps cost and latency down.
-pub const OPENAI_WEB_SEARCH_REASONING_EFFORT: &str = "low";
-/// OpenAI Responses API endpoint the web_search tool posts to.
-pub const OPENAI_WEB_SEARCH_URL: &str = "https://api.openai.com/v1/responses";
 /// How old an upload that was never sent must be before the startup sweep deletes it.
 pub const ORPHAN_UPLOAD_AGE: Duration = Duration::from_secs(24 * 60 * 60);
 /// Pi context percentage at or above which boblm sends `/compact` before the next queued turn.
@@ -644,16 +637,30 @@ pub const WEB_FETCH_MAX_URL_CHARS: usize = 4096;
 pub const WEB_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 /// User-Agent web_fetch sends so servers can identify boblm.
 pub const WEB_FETCH_USER_AGENT: &str = "boblm/0.1 (web_fetch)";
+/// `anthropic-version` header web_search sends to the Claude Messages API.
+pub const WEB_SEARCH_API_VERSION: &str = "2026-10-21";
 /// Longest answer text web_search returns, in characters.
 pub const WEB_SEARCH_MAX_ANSWER_CHARS: usize = 40_000;
 /// Longest query web_search accepts, in characters.
 pub const WEB_SEARCH_MAX_QUERY_CHARS: usize = 2_000;
-/// Largest OpenAI reply web_search reads before it stops, in bytes.
+/// Largest Claude reply web_search reads before it stops, in bytes.
 pub const WEB_SEARCH_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 /// Most cited sources web_search lists.
 pub const WEB_SEARCH_MAX_SOURCES: usize = 50;
+/// Output token cap for one web_search request; Haiku 5.5 thinking is on by default and
+/// counts against it.
+pub const WEB_SEARCH_MAX_TOKENS: u32 = 4096;
+/// Most searches the server-side web search tool may run for one web_search request.
+pub const WEB_SEARCH_MAX_USES: u32 = 3;
+/// Cheapest Claude model that supports the server-side web search tool (Claude Haiku 5.5).
+pub const WEB_SEARCH_MODEL: &str = "claude-haiku-5-5";
 /// Time allowed for one web_search request.
 pub const WEB_SEARCH_TIMEOUT: Duration = Duration::from_secs(60);
+/// Server tool version web_search sends. Haiku 5.5 takes the basic variant; the
+/// `web_search_20260209` dynamic-filtering variant needs Opus 4.6+, Sonnet 4.6+ or Fable/Mythos.
+pub const WEB_SEARCH_TOOL_TYPE: &str = "web_search_20250305";
+/// Claude Messages API endpoint the web_search tool posts to.
+pub const WEB_SEARCH_URL: &str = "https://api.anthropic.com/v1/messages";
 /// Minutes in the provider's weekly subscription window.
 pub const WEEKLY_USAGE_WINDOW_MINUTES: u64 = 10_080;
 

@@ -3,7 +3,7 @@
 use axum::{
     Router,
     body::Bytes,
-    http::{Request, StatusCode, header},
+    http::{HeaderMap, Request, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -34,31 +34,42 @@ async fn serve(router: Router) -> (String, tokio::task::JoinHandle<()>) {
     (format!("http://{address}"), handle)
 }
 
-/// A fake Responses API reply that echoes the model and tool it was sent, so the test can
-/// confirm the request shape, plus two citations and one duplicate.
-async fn responses_ok(body: Bytes) -> Response {
+/// A fake Messages API reply that echoes the request shape it was sent, with two cited
+/// sources, one duplicate citation and one uncited search result.
+async fn messages_ok(headers: HeaderMap, body: Bytes) -> Response {
     let request: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
     let model = request["model"].as_str().unwrap_or("missing").to_owned();
     let tool = request["tools"][0]["type"]
         .as_str()
         .unwrap_or("missing")
         .to_owned();
-    let choice = request["tool_choice"]
-        .as_str()
+    let max_uses = request["tools"][0]["max_uses"].as_u64();
+    let key = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
         .unwrap_or("missing")
         .to_owned();
-    let store = request["store"].as_bool();
+    let version = headers
+        .get("anthropic-version")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("missing")
+        .to_owned();
     let reply = json!({
-        "output": [
-            {"type":"web_search_call","id":"ws_1","status":"completed","action":{"type":"search","query":"x"}},
-            {"type":"message","id":"m1","status":"completed","role":"assistant","content":[
-                {"type":"output_text",
-                 "text":format!("model={model} tool={tool} choice={choice} store={store:?} answer"),
-                 "annotations":[
-                    {"type":"url_citation","start_index":0,"end_index":1,"url":"https://a.test/","title":"A"},
-                    {"type":"url_citation","start_index":0,"end_index":1,"url":"https://b.test/","title":"B"},
-                    {"type":"url_citation","start_index":0,"end_index":1,"url":"https://a.test/","title":"Duplicate"}
-                 ]}
+        "stop_reason": "end_turn",
+        "content": [
+            {"type":"thinking","thinking":"","signature":"x"},
+            {"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"x"}},
+            {"type":"web_search_tool_result","tool_use_id":"srvtoolu_1","content":[
+                {"type":"web_search_result","url":"https://a.test/","title":"A"},
+                {"type":"web_search_result","url":"https://c.test/","title":"C"}
+            ]},
+            {"type":"text","text":format!("model={model} tool={tool} max_uses={max_uses:?} key={key} version={version} "),
+             "citations":[
+                {"type":"web_search_result_location","url":"https://b.test/","title":"B","cited_text":"t"},
+                {"type":"web_search_result_location","url":"https://a.test/","title":"A","cited_text":"t"}
+             ]},
+            {"type":"text","text":"answer","citations":[
+                {"type":"web_search_result_location","url":"https://b.test/","title":"Duplicate","cited_text":"t"}
             ]}
         ]
     });
@@ -69,13 +80,35 @@ async fn responses_ok(body: Bytes) -> Response {
         .into_response()
 }
 
-async fn responses_provider_error() -> Response {
-    let body =
-        json!({"error":{"message":"You exceeded your current quota","type":"insufficient_quota"}});
+async fn messages_provider_error() -> Response {
+    let body = json!({"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low"}});
     (
-        StatusCode::TOO_MANY_REQUESTS,
+        StatusCode::BAD_REQUEST,
         [(header::CONTENT_TYPE, "application/json")],
         body.to_string(),
+    )
+        .into_response()
+}
+
+async fn messages_tool_error() -> Response {
+    let reply = json!({"stop_reason":"end_turn","content":[
+        {"type":"server_tool_use","id":"srvtoolu_1","name":"web_search","input":{"query":"x"}},
+        {"type":"web_search_tool_result","tool_use_id":"srvtoolu_1",
+         "content":{"type":"web_search_tool_result_error","error_code":"too_many_requests"}},
+        {"type":"text","text":"unused"}
+    ]});
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        reply.to_string(),
+    )
+        .into_response()
+}
+
+async fn messages_no_search() -> Response {
+    let reply = json!({"stop_reason":"end_turn","content":[{"type":"text","text":"from memory"}]});
+    (
+        [(header::CONTENT_TYPE, "application/json")],
+        reply.to_string(),
     )
         .into_response()
 }
@@ -85,64 +118,93 @@ async fn slow() -> Response {
     "late".into_response()
 }
 
-#[tokio::test]
-async fn web_search_returns_the_answer_and_cited_sources() {
-    let (base, server) = serve(Router::new().route("/v1/responses", post(responses_ok))).await;
-    let value = web::search(
+async fn search_fake(router: Router, timeout: Duration) -> Result<serde_json::Value, String> {
+    let (base, server) = serve(router).await;
+    let result = web::search(
         "rust language",
         "test-key",
-        &format!("{base}/v1/responses"),
+        &format!("{base}/v1/messages"),
+        timeout,
+    )
+    .await;
+    server.abort();
+    result
+}
+
+#[tokio::test]
+async fn web_search_returns_the_answer_and_deduplicated_sources() {
+    let value = search_fake(
+        Router::new().route("/v1/messages", post(messages_ok)),
         Duration::from_secs(5),
     )
     .await
     .unwrap();
     assert_eq!(value["query"], "rust language");
     let answer = value["answer"].as_str().unwrap();
-    assert!(answer.contains(&format!("model={}", boblm_tuning::OPENAI_WEB_SEARCH_MODEL)));
-    assert!(answer.contains("tool=web_search"));
-    assert!(answer.contains("choice=required"));
-    assert!(answer.contains("store=Some(false)"));
-    assert!(answer.contains("answer"));
+    assert!(answer.contains(&format!("model={}", boblm_tuning::WEB_SEARCH_MODEL)));
+    assert!(answer.contains(&format!("tool={}", boblm_tuning::WEB_SEARCH_TOOL_TYPE)));
+    assert!(answer.contains(&format!(
+        "max_uses=Some({})",
+        boblm_tuning::WEB_SEARCH_MAX_USES
+    )));
+    assert!(answer.contains("key=test-key"));
+    assert!(answer.contains(&format!("version={}", boblm_tuning::WEB_SEARCH_API_VERSION)));
+    assert!(answer.ends_with("answer"));
     assert_eq!(value["searchCalls"], 1);
     let sources = value["sources"].as_array().unwrap();
-    assert_eq!(sources.len(), 2, "the duplicate citation must be dropped");
-    assert_eq!(sources[0]["url"], "https://a.test/");
-    assert_eq!(sources[0]["title"], "A");
-    assert_eq!(sources[1]["url"], "https://b.test/");
-    server.abort();
+    let urls: Vec<&str> = sources.iter().map(|s| s["url"].as_str().unwrap()).collect();
+    assert_eq!(
+        urls,
+        ["https://b.test/", "https://a.test/", "https://c.test/"]
+    );
+    assert_eq!(sources[0]["title"], "B");
 }
 
 #[tokio::test]
 async fn web_search_reports_a_provider_error_with_its_reason() {
-    let (base, server) =
-        serve(Router::new().route("/v1/responses", post(responses_provider_error))).await;
-    let error = web::search(
-        "anything",
-        "test-key",
-        &format!("{base}/v1/responses"),
+    let error = search_fake(
+        Router::new().route("/v1/messages", post(messages_provider_error)),
         Duration::from_secs(5),
     )
     .await
     .unwrap_err();
-    assert!(error.contains("OpenAI refused"));
-    assert!(error.contains("429"));
-    assert!(error.contains("quota"));
-    server.abort();
+    assert!(error.contains("Claude refused"), "{error}");
+    assert!(error.contains("400"), "{error}");
+    assert!(error.contains("credit balance"), "{error}");
+}
+
+#[tokio::test]
+async fn web_search_turns_a_server_tool_error_object_into_an_error() {
+    let error = search_fake(
+        Router::new().route("/v1/messages", post(messages_tool_error)),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("web search tool failed"), "{error}");
+    assert!(error.contains("too_many_requests"), "{error}");
+}
+
+#[tokio::test]
+async fn web_search_rejects_an_answer_given_without_a_search() {
+    let error = search_fake(
+        Router::new().route("/v1/messages", post(messages_no_search)),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("without running a web search"), "{error}");
 }
 
 #[tokio::test]
 async fn web_search_stops_at_the_timeout() {
-    let (base, server) = serve(Router::new().route("/v1/responses", post(slow))).await;
-    let error = web::search(
-        "anything",
-        "test-key",
-        &format!("{base}/v1/responses"),
+    let error = search_fake(
+        Router::new().route("/v1/messages", post(slow)),
         Duration::from_millis(150),
     )
     .await
     .unwrap_err();
     assert!(error.contains("did not answer"), "{error}");
-    server.abort();
 }
 
 #[tokio::test]
@@ -150,7 +212,7 @@ async fn web_search_rejects_an_empty_query_without_calling_the_provider() {
     let error = web::search(
         "   ",
         "test-key",
-        "http://127.0.0.1:1/v1/responses",
+        "http://127.0.0.1:1/v1/messages",
         Duration::from_secs(1),
     )
     .await
@@ -346,10 +408,10 @@ async fn mcp_lists_both_web_tools_for_every_caller() {
     app.shutdown().await.unwrap();
 }
 
-/// A missing OpenAI key must produce a plain-English error that names the key and file and
+/// A missing Claude API key must produce a plain-English error that names the key and file and
 /// never echoes a value. Runs the real sops and age-keygen with a throwaway identity.
 #[tokio::test]
-async fn web_search_reports_a_missing_openai_key_without_echoing_secrets() {
+async fn web_search_reports_a_missing_claude_key_without_echoing_secrets() {
     use std::{io::Write, process::Stdio};
     let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
     let identity = dir.path().join("age.txt");
@@ -395,18 +457,18 @@ async fn web_search_reports_a_missing_openai_key_without_echoing_secrets() {
     let encrypted = encrypt.wait_with_output().unwrap();
     assert!(encrypted.status.success());
     std::fs::write(&file, encrypted.stdout).unwrap();
-    let key: Vec<String> = vec!["OPENAI_API_KEY".into()];
+    let key: Vec<String> = vec!["ANTHROPIC_API_KEY_A".into()];
     let error = boblm_server::secrets::read_secret_labeled(
         file.to_str().unwrap(),
         &key,
         dir.path(),
-        "the OpenAI API key for web_search",
-        "OPENAI_SOPS_KEY in crates/tuning",
+        "the Claude API key for account A",
+        "CLAUDE_API_SOPS_KEY_A in crates/tuning",
     )
     .await
     .err()
     .unwrap();
-    assert!(error.contains("OPENAI_API_KEY"), "{error}");
+    assert!(error.contains("ANTHROPIC_API_KEY_A"), "{error}");
     assert!(error.contains("keys.json"), "{error}");
     assert!(!error.contains("fictional-provider-value"), "{error}");
 }

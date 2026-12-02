@@ -7,17 +7,26 @@ and Codex keep their built-in search; these tools are available to all three.
 
 ## web_search
 
-Calls OpenAI's Responses API with the hosted `web_search` tool. The model is
-`gpt-6-luna` (`OPENAI_WEB_SEARCH_MODEL`), the cheapest model that both supports the
-tool and is not deprecated at the time of writing: $0.10 input and $0.50 output per
-million tokens, plus $10 per 1,000 search calls. Reasoning effort is `low`
-(`OPENAI_WEB_SEARCH_REASONING_EFFORT`) to keep latency and cost down, and the request
-sets `store: false` so OpenAI does not retain the response. It also sets
-`tool_choice: "required"`, the form the Responses API documents for a search that must
-run, so the model cannot answer from its own knowledge and skip the hosted search. The
-endpoint (`OPENAI_WEB_SEARCH_URL`) and the model are tunables. The reply carries the model's
-answer and its `url_citation` annotations, deduplicated by URL, each with its URL and
-title. OpenAI is the only backend for now; Kagi is a later fallback.
+Posts to the Claude Messages API (`WEB_SEARCH_URL`, header `anthropic-version` from
+`WEB_SEARCH_API_VERSION`) over raw reqwest, with Claude's server-side web search tool.
+The model is Claude Haiku 5.5 (`WEB_SEARCH_MODEL`), the cheapest model that supports the
+tool. Haiku takes the basic tool variant (`WEB_SEARCH_TOOL_TYPE`, `web_search_20250305`,
+name `web_search`); the `web_search_20260209` dynamic-filtering variant needs a larger
+model. The tool is capped at `WEB_SEARCH_MAX_USES` searches and the reply at
+`WEB_SEARCH_MAX_TOKENS` output tokens.
+
+The request leaves `tool_choice` automatic, because forced tool use is rejected on
+several current models. Instead the system prompt requires a search, and a reply with no
+`web_search_tool_result` block is an error, so an answer from the model's memory never
+reaches the caller. A reply with no answer text is also an error.
+
+The answer is the concatenated `text` blocks. Sources come from the
+`web_search_result_location` citations on those blocks, then the `web_search_result`
+entries, deduplicated by URL and capped at `WEB_SEARCH_MAX_SOURCES`. A server-tool
+failure arrives as HTTP 200 with an error object in place of the result list; it, and any
+non-2xx reply, becomes a plain-English error naming the code or status and the provider's
+reason. The reply is bounded by `WEB_SEARCH_MAX_RESPONSE_BYTES`, `WEB_SEARCH_MAX_ANSWER_CHARS`,
+`WEB_SEARCH_MAX_QUERY_CHARS` and `WEB_SEARCH_TIMEOUT`. Kagi is a later fallback.
 
 ## web_fetch
 
@@ -44,11 +53,12 @@ production policy always refuses loopback.
 
 ## Credentials
 
-The OpenAI key is the single object-key path `["OPENAI_API_KEY"]` in
-`~/.config/sops/user-secrets.yaml` (`OPENAI_SOPS_FILE`, `OPENAI_SOPS_KEY`), extracted
-per use through the same one-key SOPS boundary the Pi driver uses (ADR 0026). The
-value goes into one request header and is never logged, stored, cached in a file, or
-put on a command line.
+web_search uses the Claude API key of the first account in `CLAUDE_API_ACCOUNTS`, read
+with `claude_account::api_key` from the SOPS file named by `CLAUDE_API_SOPS_FILE` (the
+object-key path in `CLAUDE_API_SOPS_KEY_A` for account A), through the same one-key SOPS
+boundary the Pi driver uses (ADR 0026). The value goes into the `x-api-key` header of one
+request and is never logged, stored, cached in a file, or put on a command line. Usage is
+paid from that account's API credit.
 
 ## Untrusted content
 
@@ -62,8 +72,7 @@ executed or interpreted as BobLM input.
 Failures follow ADR 0021 and name the request, the provider status or reason, the
 limit that was exceeded, or the credential path, with a next step.
 `crates/server/tests/web_tools.rs` exercises both tools against fake local HTTP
-endpoints: the answer and cited sources, a provider error, a timeout, an oversized
-page, a non-text page, a bad URL scheme, an empty query, a direct loopback URL, a host name
+endpoints: the answer and deduplicated sources, a provider error, a timeout, an oversized
+page, a non-text page, a bad URL scheme, an empty query, a server-tool error object, a reply where no search ran, a direct loopback URL, a host name
 that resolves to loopback, a redirect to a private address, and a missing key through
-the real SOPS boundary. `crates/server/examples/web-probe.rs` makes one real search and
-one real fetch through the MCP boundary when a live check is authorized.
+the real SOPS boundary. `crates/server/examples/web-probe.rs` makes one real search (and a fetch when given a page) through the MCP boundary when a live check is authorized.

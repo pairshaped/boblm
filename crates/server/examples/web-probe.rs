@@ -1,7 +1,7 @@
 //! Explicit, bounded live check of the web tools through the server's MCP boundary.
-//! Run only when authorized: it makes one paid OpenAI web search and one public page
-//! fetch, using the real SOPS key. It never prints the key and uses isolated state
-//! under target. The live boblm server is never touched.
+//! Run only when authorized: it makes one paid Claude web search, using the real SOPS
+//! key, and fetches a public page only when a second argument names it. It never prints
+//! the key and uses isolated state under target. The live boblm server is never touched.
 use async_trait::async_trait;
 use boblm_runner::{Driver, DriverFactory};
 use boblm_server::app::App;
@@ -60,9 +60,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         "What is the latest stable version of the Rust programming language and when was it released?"
             .to_owned()
     });
-    let page = std::env::args()
-        .nth(2)
-        .unwrap_or_else(|| "https://example.com/".to_owned());
+    let page = std::env::args().nth(2);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/web-live");
     std::fs::create_dir_all(&root)?;
     let store = Store::open(root.join("probe.sqlite"))?;
@@ -99,17 +97,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!("web_search reply: {}", truncate(&text, 2000));
 
-    let started = std::time::Instant::now();
-    let (is_error, text) = call(
-        &client,
-        &url,
-        &token,
-        "web_fetch",
-        serde_json::json!({"url": page}),
-    )
-    .await?;
-    println!("web_fetch error={is_error} elapsed={:?}", started.elapsed());
-    println!("web_fetch reply: {}", truncate(&text, 2000));
+    if let Some(page) = page {
+        let started = std::time::Instant::now();
+        let (is_error, text) = call(
+            &client,
+            &url,
+            &token,
+            "web_fetch",
+            serde_json::json!({"url": page}),
+        )
+        .await?;
+        println!("web_fetch error={is_error} elapsed={:?}", started.elapsed());
+        println!("web_fetch reply: {}", truncate(&text, 2000));
+    }
 
     app.shutdown().await?;
     server.abort();
