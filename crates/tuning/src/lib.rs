@@ -276,7 +276,7 @@ pub const MAX_NOTIFICATION_PAYLOAD_BYTES: usize = 3000;
 /// Longest push notification title, in characters.
 pub const MAX_NOTIFICATION_TITLE_CHARS: usize = 100;
 /// Most unarchived chats per Claude plan account, across all chats.
-pub const MAX_OPEN_CLAUDE_PLAN_AGENTS: usize = 10;
+pub const MAX_OPEN_CLAUDE_PLAN_AGENTS: usize = 16;
 /// Most unarchived chats on the Codex plan account, including credits.
 pub const MAX_OPEN_CODEX_PLAN_AGENTS: usize = 10;
 /// Most unarchived chats on the DeepSeek API, across all chats.

@@ -183,7 +183,7 @@ open chats each, so at most three Haiku reviewers fit per account.
 
 The caps are `OPENAI_API_MAX_ACTIVE_REVIEWERS` (4) for Luna API,
 `MAX_OPEN_HAIKU_API_AGENTS` (3) per Claude API account,
-`MAX_OPEN_CODEX_PLAN_AGENTS` (10), `MAX_OPEN_CLAUDE_PLAN_AGENTS` (10) per Claude
+`MAX_OPEN_CODEX_PLAN_AGENTS` (10), `MAX_OPEN_CLAUDE_PLAN_AGENTS` (16) per Claude
 plan account, and `MAX_OPEN_DSF_API_AGENTS` (5).
 Codex plan includes Sol 6.2 implementers. Reviewers are never routed there, though any open
 session already on the Codex plan still counts toward its cap.
