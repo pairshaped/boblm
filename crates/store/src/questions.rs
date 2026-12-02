@@ -123,7 +123,7 @@ impl Store {
         Ok(())
     }
 
-    /// Remove a question from the drawer and outbox, keeping its UUID tombstone
+    /// Remove a question from the Questions dialog and outbox, keeping its UUID tombstone
     /// so an old create or update retry cannot restore it.
     pub fn delete_question(&self, id: &str, session: &str, now: i64) -> Result<()> {
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;

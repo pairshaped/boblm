@@ -210,7 +210,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         output.push_str(&format!("export function parse{name}(value: unknown): {name} {{ return decode(contractSchema, {name:?}, value) as {name}; }}\n"));
     }
     output.push_str(&format!(
-        "export const limits = {{ maxChatNameChars: {}, maxAttachments: {}, maxBodyBytes: {}, maxUploadBytes: {}, maxMessageChars: {}, defaultModel: {:?}, defaultEffort: {:?}, historyPageSize: {}, historyMaxRows: {}, historyResumeLatestMs: {}, historyScrollIntentMs: {}, historyScrollThreshold: {}, longPressMs: {}, longPressMovePx: {}, maxProjectNameChars: {}, notificationHeartbeatMs: {}, browserConnectTimeoutMs: {}, subagentPollMs: {}, jobsVisibleLimit: {}, queuedMessageMaxAgeHours: {}, usageHighPercent: {} }} as const;\n",
+        "export const limits = {{ maxChatNameChars: {}, maxAttachments: {}, maxBodyBytes: {}, maxUploadBytes: {}, maxMessageChars: {}, defaultModel: {:?}, defaultEffort: {:?}, historyPageSize: {}, historyMaxRows: {}, historyResumeLatestMs: {}, historyScrollIntentMs: {}, historyScrollThreshold: {}, longPressMs: {}, longPressMovePx: {}, maxProjectNameChars: {}, notificationHeartbeatMs: {}, browserConnectTimeoutMs: {}, subagentPollMs: {}, jobsVisibleLimit: {}, queuedMessageMaxAgeHours: {}, usageHighPercent: {}, sseSilenceMs: {} }} as const;\n",
         boblm_tuning::MAX_CHAT_NAME_CHARS,
         boblm_tuning::MAX_ATTACHMENTS,
         boblm_tuning::MAX_BODY_BYTES,
@@ -231,7 +231,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         boblm_tuning::SUBAGENT_POLL_MS,
         boblm_tuning::JOBS_VISIBLE_LIMIT,
         boblm_tuning::QUEUED_MESSAGE_MAX_AGE.as_secs() / 3600,
-        boblm_tuning::USAGE_HIGH_PERCENT
+        boblm_tuning::USAGE_HIGH_PERCENT,
+        boblm_tuning::SSE_SILENCE_MS
     ));
     publish(&root.join("web/src/generated/contract.ts"), &output, check)?;
     let status = SessionStatus {

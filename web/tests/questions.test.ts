@@ -301,3 +301,16 @@ test("answer labels submit immediately and only custom text needs Submit", async
     dom.window.close();
   }
 });
+test("opening the questions dialog loads a fresh list and discards older replies", () => {
+  const [open, effects] = update(base, { type: "openQuestions" });
+  assert.equal(open.questionsOpen, true);
+  assert.equal(open.questionGeneration, base.questionGeneration + 1);
+  assert.ok(
+    effects.some(
+      (e) =>
+        e.type === "request" &&
+        e.name === "listQuestions" &&
+        e.orderGeneration === open.questionGeneration,
+    ),
+  );
+});

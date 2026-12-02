@@ -2149,11 +2149,18 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
         ],
       ];
     }
-    case "openQuestions":
+    case "openQuestions": {
+      // The list stream keeps the dialog current, but a fresh list on open means the
+      // owner never reads a stale queue if a list event was missed.
+      const generation = model.questionGeneration + 1;
       return [
-        { ...model, questionsOpen: true },
-        [{ type: "focusQuestions", open: true }],
+        { ...model, questionsOpen: true, questionGeneration: generation },
+        [
+          { type: "focusQuestions", open: true },
+          request("listQuestions", {}, undefined, generation),
+        ],
       ];
+    }
     case "closeQuestions":
       return [
         { ...model, questionsOpen: false },

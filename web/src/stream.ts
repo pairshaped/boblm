@@ -37,6 +37,8 @@ export function describeStreamError(error: unknown, text: string): string {
     case "invalid-utf8":
       return "the server sent text that is not valid UTF-8, so the live stream was dropped";
     case "disconnected":
+      if (error.cause instanceof StreamSilence)
+        return `the live stream went silent for ${Math.round(error.cause.silenceMs / 1000)} s, with not even a keep-alive from the server, so it was reopened; check the connection and the Tailscale link if this repeats`;
       return "the connection to the server dropped while the live stream was open; check the connection and the Tailscale link";
     default:
       return assertNever(failure);
@@ -61,7 +63,65 @@ export type StreamOptions<Msg extends ProgramMsg> = Readonly<{
   fetch?: typeof fetch;
   /** Pause before reconnecting; tests shorten it. */
   retryMs?: number;
+  /** Longest an open stream may deliver nothing before it is reopened; tests shorten it. */
+  silenceMs?: number;
 }>;
+
+/** An open stream delivered no bytes, not even a keep-alive, for `silenceMs`. */
+class StreamSilence extends Error {
+  readonly silenceMs: number;
+  constructor(silenceMs: number) {
+    super(`no data from the server for ${silenceMs} ms`);
+    this.silenceMs = silenceMs;
+  }
+}
+
+/**
+ * Fetch whose stream body fails once it delivers no bytes for `silenceMs`. The server
+ * sends keep-alive comments, so silence means a half-open connection (a sleep, a network
+ * change) that would otherwise look connected forever. The failure makes the stream
+ * reconnect from its last event.
+ */
+function silenceGuard(fetcher: typeof fetch, silenceMs: number): typeof fetch {
+  return async (input, init) => {
+    const response = await fetcher(input, init);
+    if (response.body === null) return response;
+    const reader = response.body.getReader();
+    let cancelled = false;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const silent = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(
+            () => reject(new StreamSilence(silenceMs)),
+            silenceMs,
+          );
+        });
+        try {
+          const chunk = await Promise.race([reader.read(), silent]);
+          if (cancelled) return;
+          if (chunk.done) controller.close();
+          else controller.enqueue(chunk.value);
+        } catch (error) {
+          if (cancelled) return;
+          controller.error(error);
+          await reader.cancel(error).catch(() => undefined);
+        } finally {
+          clearTimeout(timer);
+        }
+      },
+      cancel: (reason) => {
+        cancelled = true;
+        return reader.cancel(reason);
+      },
+    });
+    return new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
+  };
+}
 
 /** A server-sent event stream that resumes from the last accepted event ID. */
 export function chatStream<Msg extends ProgramMsg>(
@@ -77,7 +137,10 @@ export function chatStream<Msg extends ProgramMsg>(
       cursor: { header: "Last-Event-ID" },
       maxEventBytes: limits.maxBodyBytes,
       describeError: describeStreamError,
-      ...(options.fetch ? { fetch: options.fetch } : {}),
+      fetch: silenceGuard(
+        options.fetch ?? ((input, init) => fetch(input, init)),
+        options.silenceMs ?? limits.sseSilenceMs,
+      ),
     }),
     decode: (record) => ({
       message: options.decode(record),

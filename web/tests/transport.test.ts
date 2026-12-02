@@ -256,3 +256,69 @@ test("returning to a hidden page gets a fresh list before resuming its stream", 
     effects.some((e) => e.type === "request" && e.name === "listSessions"),
   );
 });
+/** A response whose body sends `chunks` (one every `everyMs`) and then stays open forever. */
+function openResponse(chunks: string[], everyMs = 1): Response {
+  const encoder = new TextEncoder();
+  let sent = 0;
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (sent >= chunks.length) return new Promise<void>(() => {});
+        await new Promise((resolve) => setTimeout(resolve, everyMs));
+        controller.enqueue(encoder.encode(chunks[sent++]!));
+      },
+    }),
+    { headers: { "content-type": "text/event-stream" } },
+  );
+}
+test("a stream that goes silent, without even keep-alives, is reopened from the last event", async () => {
+  const cursors: string[] = [];
+  const problems: string[] = [];
+  const fake: typeof fetch = async (_url, init) => {
+    cursors.push(new Headers(init?.headers).get("Last-Event-ID")!);
+    return openResponse(cursors.length === 1 ? ["id: 5\ndata: 5\n\n"] : []);
+  };
+  const sub = chatStream<{ type: string; text?: string | null }>({
+    key: "silent",
+    endpoint: "/events",
+    token: "t",
+    after: "0",
+    decode: () => ({ type: "event" }),
+    health: (health) => ({
+      type: "health",
+      text: health.kind === "problem" ? health.text : null,
+    }),
+    fetch: fake,
+    retryMs: 1,
+    silenceMs: 20,
+  });
+  const dispose = sub.subscribe((msg) => {
+    if (msg.type === "health" && msg.text) problems.push(msg.text);
+  }, context);
+  for (let i = 0; i < 100 && cursors.length < 2; i++) await pause();
+  dispose();
+  assert.deepEqual(cursors.slice(0, 2), ["0", "5"]);
+  assert.match(problems[0] ?? "", /silent/);
+});
+test("keep-alive comments keep a quiet stream open", async () => {
+  let calls = 0;
+  const fake: typeof fetch = async () => {
+    calls++;
+    return openResponse(Array(30).fill(": keep-alive\n\n"), 5);
+  };
+  const sub = chatStream({
+    key: "quiet",
+    endpoint: "/events",
+    token: "t",
+    after: "0",
+    decode: () => ({ type: "event" }),
+    health: () => ({ type: "health" }),
+    fetch: fake,
+    retryMs: 1,
+    silenceMs: 40,
+  });
+  const dispose = sub.subscribe(() => {}, context);
+  await new Promise((resolve) => setTimeout(resolve, 120));
+  dispose();
+  assert.equal(calls, 1);
+});

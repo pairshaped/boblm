@@ -34,7 +34,8 @@ the text field directly. Answering advances to the next prompt.
 
 A dedicated question-mark button in the chat header, immediately before the drawer toggle, opens
 the modal and shows the global pending count. The right-hand drawer has Agents and Jobs tabs.
-The modal starts closed on normal loads. Question notification links open it and focus the question.
+The modal starts closed on normal loads. Opening it loads a fresh question list, so a missed
+list event never leaves a stale queue on screen. Question notification links open it and focus the question.
 Escape and Close dismiss it. Drafts persist across reloads and chat changes. Answers and discussion
 requests use the originating question's chat ID, independently of the viewed chat.
 

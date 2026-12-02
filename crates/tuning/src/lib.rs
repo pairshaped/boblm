@@ -301,7 +301,7 @@ pub const MAX_QUESTION_CHOICE_CHARS: usize = 500;
 pub const MAX_QUESTION_CHOICES: usize = 8;
 /// Longest agent question, in characters.
 pub const MAX_QUESTION_TEXT_CHARS: usize = 4000;
-/// Most questions shown in a drawer, with unanswered ones first.
+/// Most questions returned to the Questions dialog, with unanswered ones first.
 pub const MAX_QUESTIONS_LIST: i64 = 40;
 /// Most projects or chats one reorder command may name.
 pub const MAX_REORDER_ITEMS: usize = 1000;
@@ -593,6 +593,12 @@ pub const SQLITE_BUSY_TIMEOUT: Duration = Duration::from_secs(20);
 pub const SSE_KEEP_ALIVE: Duration = Duration::from_secs(15);
 /// How often an idle event stream looks for new events.
 pub const SSE_POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// How long the browser waits on an open event stream that delivers nothing, not even a
+/// keep-alive, before it drops the connection and reopens it from its last event. A
+/// half-open connection otherwise looks healthy forever while the page shows stale state.
+/// Three keep-alive intervals, so one slow keep-alive never causes a reconnect.
+pub const SSE_SILENCE_MS: u32 = 45_000;
+const _: () = assert!(SSE_SILENCE_MS as u128 >= 2 * SSE_KEEP_ALIVE.as_millis());
 /// Longest the runner waits for a stopped turn to report its result.
 pub const STOP_RESULT_DEADLINE: Duration = Duration::from_secs(30);
 /// Maximum parent links checked when authorizing a nested Codex subagent transcript.

@@ -85,7 +85,10 @@ token, the Tailscale link), chosen by switching on Hypertea's structured failure
 cursor. The app's decoder refuses an event that is out of order or for another chat, and a
 refused event never advances the cursor; the stream reconnects from the last accepted event.
 Disposal aborts reads and retry timers. A stream the server closes is reported as an
-interruption and resumed from the last event. The streams sit in fixed subscription slots
+interruption and resumed from the last event. A stream that delivers no bytes for
+SSE_SILENCE_MS (45 seconds, three keep-alive intervals) is treated the same way: a
+half-open connection after a sleep or network change otherwise looks connected forever
+while the page shows stale state. The streams sit in fixed subscription slots
 (the list, open chat, usage-reset timer and subagent stream, with empty slots
 for absent resources), because Hypertea matches subscriptions by
 position.

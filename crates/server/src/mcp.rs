@@ -1098,7 +1098,7 @@ impl Peers {
         )
     }
     #[tool(
-        description = "Ask the owner a durable question in THIS chat. Supply a fresh questionId UUID, question text and optional choices. This returns immediately: continue independent work or end your turn. The owner answers later in the Questions drawer and their answer arrives as an ordinary message. Choices are suggestions; free text is always allowed. Never request credentials here; use request_sops_secret so secrets never enter chat history. Reuse a questionId only for an identical explicit retry. Use update_question to revise an open prompt or delete_question when it was resolved in chat."
+        description = "Ask the owner a durable question in THIS chat. Supply a fresh questionId UUID, question text and optional choices. This returns immediately: continue independent work or end your turn. The owner answers later in the Questions dialog (the ? button in the chat header) and their answer arrives as an ordinary message. Choices are suggestions; free text is always allowed. Never request credentials here; use request_sops_secret so secrets never enter chat history. Reuse a questionId only for an identical explicit retry. Use update_question to revise an open prompt or delete_question when it was resolved in chat."
     )]
     async fn ask(
         &self,
@@ -1130,7 +1130,7 @@ impl Peers {
         )
     }
     #[tool(
-        description = "Delete a question from THIS chat's Questions drawer, for example when it was answered in chat or is no longer relevant. Supply its questionId. Works for open, answered and deferred questions; repeating the same deletion is safe. Deletion removes the prompt and pending answer delivery, but cannot retract messages already handed to the agent."
+        description = "Delete a question from THIS chat in the owner's Questions dialog, for example when it was answered in chat or is no longer relevant. Supply its questionId. Works for open, answered and deferred questions; repeating the same deletion is safe. Deletion removes the prompt and pending answer delivery, but cannot retract messages already handed to the agent."
     )]
     async fn delete_question(
         &self,

@@ -93,11 +93,11 @@ pub enum Error {
     )]
     QuestionConflict,
     #[error(
-        "This question does not belong to this chat or no longer exists. Reload the questions drawer."
+        "This question does not belong to this chat or no longer exists. Reload the page and open the Questions dialog again."
     )]
     QuestionMissing,
     #[error(
-        "This question was already answered or set aside for discussion. Reload the questions drawer to see its state."
+        "This question was already answered or set aside for discussion. Reload the page and open the Questions dialog to see its state."
     )]
     QuestionAnswered,
     #[error(

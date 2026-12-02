@@ -1,6 +1,6 @@
 # Background jobs outlive turns
 
-The drawer orders its tabs Agents, Jobs, Questions. Jobs shows the current running
+The drawer orders its tabs Agents, Jobs. Questions have their own dialog (ADR 0033). Jobs shows the current running
 commands for the selected chat and its subagents. Finished jobs disappear; their
 output remains in the conversation. The visible list is capped by
 `JOBS_VISIBLE_LIMIT`, with the full running count shown above it. A subagent whose
