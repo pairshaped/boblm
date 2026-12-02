@@ -915,6 +915,84 @@ mod tests {
         true
     }
 
+    /// Routing with the Codex plan and Luna API steps switched on and Codex preferred, so
+    /// their logic stays tested while the shipped flags park them. Shadows `super::resolve`.
+    pub(super) fn resolve(
+        role: Role,
+        difficulty: Difficulty,
+        readings: &[AccountReading],
+        exhausted: &[ExhaustedStep],
+        headroom: ApiHeadroom,
+        now: i64,
+    ) -> RouteOutcome {
+        resolve_with_groups(
+            role,
+            difficulty,
+            readings,
+            exhausted,
+            headroom,
+            now,
+            ProviderCounts::default(),
+        )
+    }
+
+    /// `super::resolve_with_groups` with the Codex and Luna steps switched on.
+    pub(super) fn resolve_with_groups(
+        role: Role,
+        difficulty: Difficulty,
+        readings: &[AccountReading],
+        exhausted: &[ExhaustedStep],
+        headroom: ApiHeadroom,
+        now: i64,
+        counts: ProviderCounts,
+    ) -> RouteOutcome {
+        resolve_core(
+            role,
+            difficulty,
+            readings,
+            exhausted,
+            headroom,
+            now,
+            (StepId::configured, true, true, counts, true),
+        )
+    }
+
+    #[test]
+    fn shipped_routing_parks_codex_and_luna() {
+        let readings = [
+            reading(AccountKind::CodexPlan, Some(0.0), Some(2000)),
+            reading(AccountKind::ClaudePlan, Some(0.0), Some(3000)),
+        ];
+        for difficulty in [Difficulty::Simple, Difficulty::Hard] {
+            let RouteOutcome::Chosen(route) = super::resolve(
+                Role::Implementer,
+                difficulty,
+                &readings,
+                &[],
+                ApiHeadroom::default(),
+                1000,
+            ) else {
+                panic!("implementer should route to Claude");
+            };
+            assert_eq!(route.model, MODEL_SONNET);
+        }
+        let RouteOutcome::Chosen(route) = super::resolve(
+            Role::Reviewer,
+            Difficulty::Simple,
+            &readings,
+            &[],
+            ApiHeadroom::default(),
+            1000,
+        ) else {
+            panic!("reviewer should route to Haiku");
+        };
+        assert_eq!(route.model, MODEL_HAIKU);
+        for parked in [MODEL_GPT_6_2_SOL, MODEL_GPT_6_LUNA] {
+            assert!(MODELS.iter().all(|m| m.id != parked), "{parked} is offered");
+            assert!(PARKED_MODELS.iter().any(|m| m.id == parked));
+        }
+    }
+
     fn reading(account: AccountKind, used: Option<f64>, reset: Option<i64>) -> AccountReading {
         AccountReading {
             account,
@@ -1038,9 +1116,6 @@ mod tests {
 
     #[test]
     fn preferring_codex_ignores_an_earlier_claude_reset_until_codex_runs_out() {
-        if !IMPLEMENTER_PREFER_CODEX_PLAN {
-            return;
-        }
         for (codex_used, mark, expected) in [
             (0.0, None, AccountKind::CodexPlan),
             (100.0, None, AccountKind::ClaudePlan),
@@ -1215,6 +1290,7 @@ mod tests {
         {
             let model = MODELS
                 .iter()
+                .chain(PARKED_MODELS)
                 .find(|model| model.id == step.model)
                 .unwrap_or_else(|| panic!("{} is not in MODELS", step.model));
             assert!(
@@ -1305,11 +1381,7 @@ mod tests {
                 &[],
                 ApiHeadroom::default(),
                 now,
-                (
-                    |step| matches!(step, StepId::ImplementerClaude),
-                    CODEX_PLAN_ROUTING_ENABLED,
-                    OPENAI_API_ROUTING_ENABLED,
-                ),
+                (|step| matches!(step, StepId::ImplementerClaude), true, true),
             ) else {
                 panic!()
             };
@@ -1343,11 +1415,7 @@ mod tests {
                 &[],
                 ApiHeadroom::default(),
                 now,
-                (
-                    configured,
-                    CODEX_PLAN_ROUTING_ENABLED,
-                    OPENAI_API_ROUTING_ENABLED,
-                ),
+                (configured, true, true),
             );
             let chosen = match outcome {
                 RouteOutcome::Chosen(chosen) => Some(chosen.step),
@@ -1369,11 +1437,7 @@ mod tests {
                 &[],
                 ApiHeadroom::default(),
                 now,
-                (
-                    all_configured,
-                    CODEX_PLAN_ROUTING_ENABLED,
-                    OPENAI_API_ROUTING_ENABLED,
-                ),
+                (all_configured, true, true),
             ) else {
                 panic!()
             };
@@ -1486,11 +1550,7 @@ mod tests {
             &[],
             ApiHeadroom::default(),
             now,
-            (
-                all_configured,
-                CODEX_PLAN_ROUTING_ENABLED,
-                OPENAI_API_ROUTING_ENABLED,
-            ),
+            (all_configured, true, true),
         ) else {
             panic!()
         };
@@ -1514,11 +1574,7 @@ mod tests {
             &marks,
             ApiHeadroom::default(),
             now,
-            (
-                configured,
-                CODEX_PLAN_ROUTING_ENABLED,
-                OPENAI_API_ROUTING_ENABLED,
-            ),
+            (configured, true, true),
         ) else {
             panic!()
         };
@@ -1538,11 +1594,7 @@ mod tests {
             &marks,
             ApiHeadroom::default(),
             now,
-            (
-                configured,
-                CODEX_PLAN_ROUTING_ENABLED,
-                OPENAI_API_ROUTING_ENABLED,
-            ),
+            (configured, true, true),
         ) else {
             panic!()
         };
@@ -1703,6 +1755,7 @@ mod claude_limit_tests {
 
 #[cfg(test)]
 mod provider_cap_tests {
+    use super::tests::resolve_with_groups;
     use super::*;
 
     #[test]

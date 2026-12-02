@@ -1013,7 +1013,7 @@ async fn spawn_requires_model_and_effort_and_inherits_directory_only() {
     );
     let router = app.router(Some(temp.path().into()));
     let id = "00000000-0000-4000-8000-000000000003";
-    let args = serde_json::json!({"title":"Spawned chat","requestId":id,"message":"Do this independently","model":"sol","effort":"high","speed":"fast"});
+    let args = serde_json::json!({"title":"Spawned chat","requestId":id,"message":"Do this independently","model":"haiku","effort":"high"});
     let mut no_title = args.clone();
     no_title.as_object_mut().unwrap().remove("title");
     let invalid = call(&router, token, "caller", "spawn_peer", no_title).await;
@@ -1029,7 +1029,7 @@ async fn spawn_requires_model_and_effort_and_inherits_directory_only() {
         assert!(invalid.get("error").is_some() || invalid["result"]["isError"] == true);
     }
     let mut unsupported = args.clone();
-    unsupported["model"] = serde_json::json!("opus");
+    unsupported["speed"] = serde_json::json!("fast");
     let rejected = call(&router, token, "caller", "spawn_peer", unsupported).await;
     assert_eq!(rejected["result"]["isError"], true);
     let (spawned, simultaneous) = tokio::join!(
@@ -1048,9 +1048,9 @@ async fn spawn_requires_model_and_effort_and_inherits_directory_only() {
     assert_eq!(report["session"]["name"], "Spawned chat");
     assert_eq!(
         report["session"]["status"]["model"],
-        boblm_tuning::MODEL_GPT_6_2_SOL
+        boblm_tuning::MODEL_HAIKU
     );
-    assert_eq!(report["session"]["status"]["speed"], "priority");
+    assert!(report["session"]["status"]["speed"].is_null());
     assert_eq!(report["session"]["status"]["effort"], "high");
     let first = received.recv().await.unwrap();
     assert_eq!(first.uuid, id);
@@ -1194,15 +1194,14 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
     );
     let router = app.router(Some(temp.path().into()));
     let first_id = "00000000-0000-4000-8000-000000000101";
-    let args = serde_json::json!({"title":"Spawned chat","requestId":first_id,"message":"implement this","role":"implementer","difficulty":"simple","speed":"fast"});
+    let args = serde_json::json!({"title":"Spawned chat","requestId":first_id,"message":"implement this","role":"implementer","difficulty":"simple"});
     let first = tool_value(&call(&router, token, "caller", "spawn_subagent", args.clone()).await);
-    assert_eq!(first["routing"]["model"], boblm_tuning::MODEL_GPT_6_2_SOL);
+    assert_eq!(first["routing"]["model"], boblm_tuning::MODEL_SONNET);
     assert_eq!(
         first["routing"]["effort"],
-        boblm_tuning::ROLE_IMPLEMENTER_CODEX_EFFORT
+        boblm_tuning::ROLE_IMPLEMENTER_SIMPLE_EFFORT
     );
-    assert_eq!(first["routing"]["account"], "codex-plan");
-    assert_eq!(first["routing"]["step"], "implementer-codex-plan");
+    assert_eq!(first["routing"]["step"], "implementer-claude");
     assert_eq!(first["session"]["parentSessionId"], "caller");
     assert_eq!(first["session"]["rootSessionId"], "caller");
     assert_eq!(first["session"]["role"], "implementer");
@@ -1215,10 +1214,13 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
         .into_iter()
         .find(|session| session.id == first_id)
         .unwrap();
-    assert_eq!(stored.speed.as_deref(), Some("priority"));
-    assert_eq!(stored.account_key.as_deref(), Some("codex-plan"));
+    assert_eq!(stored.speed, None);
+    assert_eq!(
+        stored.account_key.as_deref(),
+        Some(boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A)
+    );
 
-    // A retry uses the stored route even after the allowances would choose Sonnet.
+    // A retry uses the stored route even after the allowances would refuse a new one.
     store
         .record_event(
             "caller",
@@ -1261,11 +1263,8 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
         .unwrap();
     let repeated = tool_value(&call(&router, token, "caller", "spawn_subagent", args).await);
     assert_eq!(repeated["alreadyAccepted"], true);
-    assert_eq!(
-        repeated["routing"]["model"],
-        boblm_tuning::MODEL_GPT_6_2_SOL
-    );
-    assert_eq!(repeated["routing"]["step"], "implementer-codex-plan");
+    assert_eq!(repeated["routing"]["model"], boblm_tuning::MODEL_SONNET);
+    assert_eq!(repeated["routing"]["step"], "implementer-claude");
 
     let nested = call(
         &router,
@@ -1277,8 +1276,8 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
     .await;
     assert_eq!(nested["result"]["isError"], true);
 
-    // With the Codex plan exhausted and no usable Claude plan account, the spawn is refused
-    // with one reason per remaining step. There is no DeepSeek step.
+    // With Codex parked and no usable Claude plan account, the spawn is refused with one
+    // reason per step. There is no DeepSeek step.
     let refusal = call(
         &router,
         token,
@@ -1289,7 +1288,10 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
     .await;
     assert_eq!(refusal["result"]["isError"], true);
     let text = refusal["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("The Codex plan weekly allowance"), "{text}");
+    assert!(
+        text.contains("disabled by CODEX_PLAN_ROUTING_ENABLED"),
+        "{text}"
+    );
     assert!(text.contains("Claude plan account A"), "{text}");
     assert!(!text.contains("DeepSeek"), "{text}");
     app.shutdown().await.unwrap();
@@ -1547,26 +1549,31 @@ async fn role_spawn_peer_creates_a_visible_root_with_the_resolved_choice() {
     );
     let router = app.router(Some(temp.path().into()));
     let id = "00000000-0000-4000-8000-000000000201";
-    let args = serde_json::json!({"title":"Spawned chat","requestId":id,"message":"implement this","role":"implementer","difficulty":"hard","speed":"ultrafast"});
+    let args = serde_json::json!({"title":"Spawned chat","requestId":id,"message":"implement this","role":"implementer","difficulty":"hard"});
+    let mut fast = args.clone();
+    fast["speed"] = serde_json::json!("ultrafast");
+    fast["requestId"] = serde_json::json!("00000000-0000-4000-8000-000000000205");
+    let refused = call(&router, token, "caller", "spawn_peer", fast).await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
     let spawned = tool_value(&call(&router, token, "caller", "spawn_peer", args.clone()).await);
-    assert_eq!(spawned["session"]["status"]["speed"], "ultrafast");
-    assert_eq!(spawned["routing"]["model"], boblm_tuning::MODEL_GPT_6_2_SOL);
-    assert_eq!(spawned["routing"]["effort"], "high");
-    assert_eq!(spawned["routing"]["step"], "implementer-codex-plan");
+    assert!(spawned["session"]["status"]["speed"].is_null());
+    assert_eq!(spawned["routing"]["model"], boblm_tuning::MODEL_SONNET);
+    assert_eq!(
+        spawned["routing"]["effort"],
+        boblm_tuning::ROLE_IMPLEMENTER_HARD_EFFORT
+    );
+    assert_eq!(spawned["routing"]["step"], "implementer-claude");
     assert_eq!(spawned["session"]["name"], "Spawned chat");
     assert!(spawned["session"].get("parentSessionId").is_none());
     assert!(spawned["session"].get("rootSessionId").is_none());
     assert_eq!(spawned["session"]["role"], "implementer");
-    let mut different_speed = args.clone();
-    different_speed["speed"] = serde_json::json!("normal");
-    let conflict = call(&router, token, "caller", "spawn_peer", different_speed).await;
+    let mut different_title = args.clone();
+    different_title["title"] = serde_json::json!("Different title");
+    let conflict = call(&router, token, "caller", "spawn_peer", different_title).await;
     assert_eq!(conflict["result"]["isError"], true);
     let repeated = tool_value(&call(&router, token, "caller", "spawn_peer", args).await);
     assert_eq!(repeated["alreadyAccepted"], true);
-    assert_eq!(
-        repeated["routing"]["model"],
-        boblm_tuning::MODEL_GPT_6_2_SOL
-    );
+    assert_eq!(repeated["routing"]["model"], boblm_tuning::MODEL_SONNET);
 
     let both = call(
         &router,
@@ -1870,7 +1877,7 @@ async fn a_bad_project_id_is_quoted_briefly_in_the_tool_error() {
             .unwrap()
             .contains("Call list_projects")
     );
-    // The agent follows the model: a Codex model is accepted, an unknown one lists the catalog.
+    // An unknown model lists the catalog.
     let unknown = call(&router, token, "caller", "spawn_peer", serde_json::json!({"title":"Spawned chat","requestId":"00000000-0000-4000-8000-00000000000b","message":"hi","model":"gpt-9","effort":"low"})).await;
     assert!(
         unknown["result"]["content"][0]["text"]
@@ -1879,7 +1886,7 @@ async fn a_bad_project_id_is_quoted_briefly_in_the_tool_error() {
             .contains("is not a model this server offers")
     );
     // A catalog label passes the model check; this fixture then stops at its missing folder.
-    let labelled = call(&router, token, "caller", "spawn_peer", serde_json::json!({"title":"Labelled chat","requestId":"00000000-0000-4000-8000-00000000000c","message":"hi","model":"terra","effort":"medium"})).await;
+    let labelled = call(&router, token, "caller", "spawn_peer", serde_json::json!({"title":"Labelled chat","requestId":"00000000-0000-4000-8000-00000000000c","message":"hi","model":"haiku","effort":"medium"})).await;
     let text = labelled["result"]["content"][0]["text"].as_str().unwrap();
     assert!(!text.contains("is not a model"), "{text}");
     assert!(text.contains("project folder"), "{text}");
@@ -2147,7 +2154,7 @@ async fn subagent_capability_can_ping_its_own_boblm_parent_and_wake_it() {
 }
 
 #[tokio::test]
-async fn concurrent_reviewer_spawns_reserve_the_last_api_slot_once() {
+async fn concurrent_reviewer_spawns_reserve_the_last_haiku_slot_once() {
     let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
     let store = Store::open(temp.path().join("reviewer-headroom.sqlite")).unwrap();
     store
@@ -2184,7 +2191,9 @@ async fn concurrent_reviewer_spawns_reserve_the_last_api_slot_once() {
             .unwrap();
         serde_json::from_str(&raw).unwrap()
     };
-    for id in 1..boblm_tuning::MAX_OPEN_REVIEWERS_PER_PROVIDER as u64 {
+    let cap = boblm_tuning::MAX_OPEN_HAIKU_API_AGENTS
+        .min(boblm_tuning::MAX_OPEN_REVIEWERS_PER_PROVIDER) as u64;
+    for id in 1..cap {
         let spawned = tool_value(
             &call(
                 &router,
@@ -2195,10 +2204,12 @@ async fn concurrent_reviewer_spawns_reserve_the_last_api_slot_once() {
             )
             .await,
         );
-        assert!(spawned.get("routing").is_none(), "{spawned}");
-        assert_eq!(receipt(id)["step"], "reviewer-openai-api");
+        assert_blind(&spawned);
+        assert_eq!(receipt(id)["step"], "reviewer-claude-api");
+        assert_eq!(receipt(id)["model"], boblm_tuning::MODEL_HAIKU);
     }
-    let cap = boblm_tuning::MAX_OPEN_REVIEWERS_PER_PROVIDER as u64;
+    // Luna is parked, so the race for the last Haiku slot has no fallback: one wins and the
+    // other is refused with the reason.
     let (first, second) = tokio::join!(
         call(
             &router,
@@ -2215,47 +2226,24 @@ async fn concurrent_reviewer_spawns_reserve_the_last_api_slot_once() {
             args(cap + 1)
         )
     );
-    let routes = [(cap, tool_value(&first)), (cap + 1, tool_value(&second))];
-    let receipts = [receipt(cap), receipt(cap + 1)];
+    let results = [&first, &second];
     assert_eq!(
-        receipts
+        results
             .iter()
-            .filter(|route| route["step"] == "reviewer-openai-api")
+            .filter(|reply| reply["result"]["isError"] == false)
             .count(),
-        1
+        1,
+        "{first} {second}"
     );
-    let (fallback_id, fallback_result) = routes
+    let refused = results
         .iter()
-        .find(|(id, _)| receipt(*id)["step"] == "reviewer-claude-api")
+        .find(|reply| reply["result"]["isError"] == true)
         .unwrap();
-    let fallback_route = receipt(*fallback_id);
-    assert_blind(fallback_result);
-    let fallback = &serde_json::json!({
-        "sessionId": fallback_result["sessionId"],
-        "routing": fallback_route,
-    });
-    assert_eq!(fallback["routing"]["model"], boblm_tuning::MODEL_HAIKU);
-    assert_eq!(
-        fallback["routing"]["effort"],
-        boblm_tuning::ROLE_REVIEWER_HAIKU_EFFORT
-    );
-    let saved = store
-        .reader()
-        .unwrap()
-        .sessions()
-        .unwrap()
-        .into_iter()
-        .find(|session| session.id == fallback["sessionId"].as_str().unwrap())
-        .unwrap();
-    assert_eq!(
-        saved.account_key.as_deref(),
-        Some(boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A)
-    );
+    let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("Haiku API account A"), "{text}");
     assert!(
-        fallback["routing"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("Luna API group has")
+        text.contains("disabled by OPENAI_API_ROUTING_ENABLED"),
+        "{text}"
     );
     let repeated = tool_value(
         &call(
@@ -2269,24 +2257,7 @@ async fn concurrent_reviewer_spawns_reserve_the_last_api_slot_once() {
     );
     assert_eq!(repeated["alreadyAccepted"], true);
     assert!(repeated.get("routing").is_none());
-    assert_eq!(receipt(1)["step"], "reviewer-openai-api");
-    assert_eq!(
-        store
-            .reader()
-            .unwrap()
-            .api_reviewer_headroom(
-                i64::try_from(
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_millis()
-                )
-                .unwrap()
-            )
-            .unwrap()
-            .active_reviewers,
-        boblm_tuning::MAX_OPEN_REVIEWERS_PER_PROVIDER
-    );
+    assert_eq!(receipt(1)["step"], "reviewer-claude-api");
     app.shutdown().await.unwrap();
 }
 
@@ -2353,7 +2324,7 @@ async fn reviewer_results_and_peer_views_hide_the_model_but_implementers_show_it
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored["model"], boblm_tuning::MODEL_GPT_6_LUNA);
+    assert_eq!(stored["model"], boblm_tuning::MODEL_HAIKU);
     assert!(stored["reason"].as_str().is_some());
 
     let implementer = tool_value(
@@ -3123,13 +3094,13 @@ fn implementer_routes_across_plan_resets() {
         .unwrap()
         .as_secs() as i64;
     for (codex, a, b, a_used, exhaust_b, expected) in [
-        (1, 2, 3, 0.0, false, "codex-plan"),
+        (1, 2, 3, 0.0, false, A),
         (3, 1, 2, 0.0, false, A),
         (3, 2, 1, 0.0, false, B),
         (3, 1, 2, 98.0, false, B),
         (3, 2, 1, 0.0, true, A),
         (0, 1, 2, 0.0, false, A),
-        (1, 1, 2, 0.0, false, "codex-plan"),
+        (1, 1, 2, 0.0, false, A),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path().join("reset-route.sqlite")).unwrap();
@@ -3185,26 +3156,25 @@ fn implementer_routes_across_plan_resets() {
             },
         )
         .unwrap();
-        // While Codex is preferred, it wins every row because no row exhausts it.
-        let expected = if boblm_tuning::IMPLEMENTER_PREFER_CODEX_PLAN {
-            "codex-plan"
-        } else {
-            expected
-        };
+        // Codex is parked, so a row where it resets first (or ties) names the flag and
+        // goes to Claude.
+        if codex > 0 && codex <= a.min(b) {
+            assert!(
+                route
+                    .reason
+                    .contains("disabled by CODEX_PLAN_ROUTING_ENABLED"),
+                "{}",
+                route.reason
+            );
+        }
         assert_eq!(
             boblm_server::role_spawn::account_key_for_route(&route),
             Some(expected),
             "{}",
             route.reason
         );
-        assert_eq!(
-            route.model,
-            if route.account == AccountKind::ClaudePlan {
-                boblm_tuning::MODEL_SONNET
-            } else {
-                boblm_tuning::MODEL_GPT_6_2_SOL
-            }
-        );
+        assert_eq!(route.account, AccountKind::ClaudePlan);
+        assert_eq!(route.model, boblm_tuning::MODEL_SONNET);
         if expected == A {
             assert!(route.reason.contains("Claude plan A"));
         }

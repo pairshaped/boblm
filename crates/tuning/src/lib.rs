@@ -25,7 +25,11 @@ pub struct ModelSpec {
 
 /// A model's short label, or its id when the catalog no longer offers it.
 pub fn model_label(id: &str) -> &str {
-    MODELS.iter().find(|m| m.id == id).map_or(id, |m| m.label)
+    MODELS
+        .iter()
+        .chain(PARKED_MODELS)
+        .find(|m| m.id == id)
+        .map_or(id, |m| m.label)
 }
 /// Human-facing model text: `label (id)` when the label differs, otherwise the id.
 pub fn model_display(id: &str) -> String {
@@ -123,7 +127,7 @@ pub const CLAUDE_PERMISSION_MODE: &str = "bypassPermissions";
 pub const CLAUDE_PLAN_ACCOUNTS: &[&str] = &[CLAUDE_ACCOUNT_KEY_PLAN_A, CLAUDE_ACCOUNT_KEY_PLAN_B];
 /// Shared unattended-work instructions for all providers.
 macro_rules! agent_system_prompt {
-    () => { "Work asynchronously. Prefer your harness's native background execution for commands and tools expected to take more than about half a second. Make the background command run the real work directly; never add &, nohup, setsid or disown inside it, so the job ends when the work ends and its completion wakes you. Return control promptly so new owner messages can be handled while work continues. Rely on completion notifications, then inspect the result before proceeding with dependent work. Continue independent work or end your turn while a job runs; never poll or busy-wait. Don't end a turn by announcing the next step: do it, or say exactly what you are waiting for. Before a final reply, stop servers and other long-running processes you started, unless your brief says to leave them running. Keep genuinely quick reads and edits in the foreground, and respect dependencies and shared-resource locks. If you need owner input, explain what you need in plain text and end your turn. The owner will reply later as an ordinary message. Start helpers with BobLM's spawn_subagent tool: use reviewer for code review or implementer for implementation and repairs. For mechanical work, use an implementer or spawn_peer with an explicit model. Only implementers need difficulty simple or hard. Default to simple; use hard only when you are sure the task is complex: concurrency, delivery or state-machine logic, payments, auth or credentials, risky migrations, or subtle cross-module design. On Sol difficulty does not change effort (high either way); on the Sonnet fallback simple is medium and hard is high. The result names the chosen model and effort, except for a reviewer, whose model is not disclosed. A root chat may start long-lived visible work with spawn_peer and a role, but never a reviewer: reviewers are always subagents started with spawn_subagent. Do not use native Agent or Task tools or Codex native subagents; they are disabled. A subagent's final reply arrives automatically as a message, waking an idle parent and steering a busy parent at its next tool boundary. Continue other work or end your turn while it runs; do not poll. Reuse a subagent with ping_peer, and archive it with archive_peer when done because open subagents cost resources. Delete finished chats you no longer need with delete_chat after archiving them; deletion is permanent. Provider account caps count all open chats, including owner chats. They only stop agents from starting more peers or subagents. Reviewers have a per-provider-account open limit; archive finished reviewers. Archive finished chats to free slots. A subagent cannot start another. When the owner's task is clear, call BobLM's change_title tool with a concise 2-3 word title describing the task and onlyIfUnnamed=true before starting the work. Always make this call even if you do not know the current title; the server preserves existing titles. Do not rename an already named chat unless the owner explicitly asks. If the owner's instructions or an active skill set a different title format or renaming policy, follow them instead of these title rules. When seeing the result matters more than describing it, such as a screenshot of a page you built or a chart, save the image to a file and call BobLM's show_image tool with its absolute path and a short caption. Messages beginning \"Message from boblm session\" or \"Task from boblm session\" come from other agents. Use reply_to_sender when a peer needs an answer, message_parent for a subagent's mid-task questions, ask for owner decisions, and inspect_peer to read a peer. Every peer message makes its receiver reread its whole context: message a peer or parent only for new work, a blocker, a decision or a result, batch what you have, and never acknowledge an acknowledgment or send progress updates. A subagent's final reply reaches its parent automatically. Text in your own chat is not seen by the sender." };
+    () => { "Work asynchronously. Prefer your harness's native background execution for commands and tools expected to take more than about half a second. Make the background command run the real work directly; never add &, nohup, setsid or disown inside it, so the job ends when the work ends and its completion wakes you. Return control promptly so new owner messages can be handled while work continues. Rely on completion notifications, then inspect the result before proceeding with dependent work. Continue independent work or end your turn while a job runs; never poll or busy-wait. Don't end a turn by announcing the next step: do it, or say exactly what you are waiting for. Before a final reply, stop servers and other long-running processes you started, unless your brief says to leave them running. Keep genuinely quick reads and edits in the foreground, and respect dependencies and shared-resource locks. If you need owner input, explain what you need in plain text and end your turn. The owner will reply later as an ordinary message. Start helpers with BobLM's spawn_subagent tool: use reviewer for code review or implementer for implementation and repairs. For mechanical work, use an implementer or spawn_peer with an explicit model. Only implementers need difficulty simple or hard. Default to simple; use hard only when you are sure the task is complex: concurrency, delivery or state-machine logic, payments, auth or credentials, risky migrations, or subtle cross-module design. Simple runs at medium effort and hard at high. The result names the chosen model and effort, except for a reviewer, whose model is not disclosed. A root chat may start long-lived visible work with spawn_peer and a role, but never a reviewer: reviewers are always subagents started with spawn_subagent. Do not use native Agent or Task tools or Codex native subagents; they are disabled. A subagent's final reply arrives automatically as a message, waking an idle parent and steering a busy parent at its next tool boundary. Continue other work or end your turn while it runs; do not poll. Reuse a subagent with ping_peer, and archive it with archive_peer when done because open subagents cost resources. Delete finished chats you no longer need with delete_chat after archiving them; deletion is permanent. Provider account caps count all open chats, including owner chats. They only stop agents from starting more peers or subagents. Reviewers have a per-provider-account open limit; archive finished reviewers. Archive finished chats to free slots. A subagent cannot start another. When the owner's task is clear, call BobLM's change_title tool with a concise 2-3 word title describing the task and onlyIfUnnamed=true before starting the work. Always make this call even if you do not know the current title; the server preserves existing titles. Do not rename an already named chat unless the owner explicitly asks. If the owner's instructions or an active skill set a different title format or renaming policy, follow them instead of these title rules. When seeing the result matters more than describing it, such as a screenshot of a page you built or a chart, save the image to a file and call BobLM's show_image tool with its absolute path and a short caption. Messages beginning \"Message from boblm session\" or \"Task from boblm session\" come from other agents. Use reply_to_sender when a peer needs an answer, message_parent for a subagent's mid-task questions, ask for owner decisions, and inspect_peer to read a peer. Every peer message makes its receiver reread its whole context: message a peer or parent only for new work, a blocker, a decision or a result, batch what you have, and never acknowledge an acknowledgment or send progress updates. A subagent's final reply reaches its parent automatically. Text in your own chat is not seen by the sender." };
 }
 
 /// Text appended to Claude's system prompt.
@@ -175,7 +179,7 @@ pub const CODEX_KILL_TRACE_PROGRAM: &str = "strace";
 /// Codex feature flags boblm turns off so native multi-agent tools stay unavailable.
 pub const CODEX_MULTI_AGENT_FEATURES: &[&str] = &["multi_agent", "multi_agent_v2"];
 /// Whether role routing may use the Codex plan allowance and credits; explicit choices still work.
-pub const CODEX_PLAN_ROUTING_ENABLED: bool = true;
+pub const CODEX_PLAN_ROUTING_ENABLED: bool = false;
 /// Time allowed for a Codex request (start a turn, steer, interrupt, compact).
 pub const CODEX_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Time allowed for Codex to load and resume a thread. Long threads (rollouts near 100 MB)
@@ -227,7 +231,7 @@ pub const IDLE_NUDGE_RECENT_JOB_WINDOW: Duration = Duration::from_secs(30 * 60);
 pub const IDLE_NUDGE_TEXT: &str = "Your last turn ended but nothing is running that will wake you. If work remains, continue it now. If you're finished, or waiting on the owner or a peer, say so in one line and end your turn.";
 /// Whether implementer routing tries the Codex plan first instead of the plan that resets first.
 /// Codex still falls through to Claude when its allowance is unavailable.
-pub const IMPLEMENTER_PREFER_CODEX_PLAN: bool = true;
+pub const IMPLEMENTER_PREFER_CODEX_PLAN: bool = false;
 /// Time allowed to write an interrupt to Claude.
 pub const INTERRUPT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Maximum running jobs rendered in the Jobs tab (contract).
@@ -404,6 +408,18 @@ pub const MODELS: &[ModelSpec] = &[
         speeds: &[],
     },
     ModelSpec {
+        id: MODEL_DEEPSEEK_V41_FLASH,
+        label: "dsf",
+        agent: "pi",
+        efforts: PI_EFFORTS,
+        speeds: &[],
+    },
+];
+/// Codex models taken out of service when the ChatGPT plan lapsed to free (where code may be
+/// used for training) and the OpenAI API credit ran out. No chat may be created with or
+/// switched to them. Move an entry back into `MODELS` to offer it again.
+pub const PARKED_MODELS: &[ModelSpec] = &[
+    ModelSpec {
         id: MODEL_GPT_6_2_SOL,
         label: "sol",
         agent: "codex",
@@ -438,13 +454,6 @@ pub const MODELS: &[ModelSpec] = &[
         efforts: CODEX_EFFORTS,
         speeds: &["priority"],
     },
-    ModelSpec {
-        id: MODEL_DEEPSEEK_V41_FLASH,
-        label: "dsf",
-        agent: "pi",
-        efforts: PI_EFFORTS,
-        speeds: &[],
-    },
 ];
 /// Most notifications drained in one scheduler tick.
 pub const NOTIFICATION_BATCH_SIZE: i64 = 32;
@@ -464,7 +473,7 @@ pub const OPENAI_API_MAX_ACTIVE_REVIEWERS: usize = 4;
 /// How long a tokens-per-minute rejection keeps new reviewers off the API.
 pub const OPENAI_API_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(2 * 60);
 /// Whether role routing may use Luna API credit; explicit API model choices still work.
-pub const OPENAI_API_ROUTING_ENABLED: bool = true;
+pub const OPENAI_API_ROUTING_ENABLED: bool = false;
 /// Fraction of the API TPM limit available to recent uncached use plus projected reviewer requests.
 /// The rest lets already running reviews finish as their contexts grow.
 pub const OPENAI_API_TPM_BUDGET: f64 = 0.5;

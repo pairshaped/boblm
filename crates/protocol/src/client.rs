@@ -1156,34 +1156,27 @@ mod tests {
             Ok(Agent::Pi)
         );
         assert!(check_choice("deepseek-ai/DeepSeek-V4.1-Flash-1017", Some("low")).is_err());
-        assert_eq!(check_choice("gpt-6-luna", Some("low")), Ok(Agent::Codex));
-        assert_eq!(check_choice("gpt-6.1-sol", Some("max")), Ok(Agent::Codex));
-        assert!(check_choice("gpt-6.1-sol", Some("ultra")).is_err());
         assert_eq!(check_choice("opus", None), Ok(Agent::Claude));
         let unknown = check_choice("gpt-9", None).unwrap_err();
         assert!(
             unknown.contains("\"gpt-9\" is not a model this server offers")
                 && unknown.contains("opus")
-                && unknown.contains("gpt-6-luna"),
+                && !unknown.contains("gpt-6-luna"),
             "{unknown}"
         );
-        let effort = check_choice("gpt-6-luna", Some("ultra")).unwrap_err();
-        assert!(
-            effort.contains("gpt-6-luna model does not accept")
-                && effort.contains("low, medium, high, xhigh, max"),
-            "{effort}"
-        );
+        let effort = check_choice("opus", Some("ultra")).unwrap_err();
+        assert!(effort.contains("opus model does not accept"), "{effort}");
         let claude = check_choice("sonnet", Some("ultra")).unwrap_err();
         assert!(claude.contains("sonnet model does not accept"), "{claude}");
         let catalog = model_catalog();
         assert!(
             catalog.iter().any(|m| m.agent == Agent::Claude)
-                && catalog.iter().any(|m| m.agent == Agent::Codex)
+                && !catalog.iter().any(|m| m.agent == Agent::Codex)
         );
     }
 
     #[test]
-    fn the_catalog_has_ten_models_with_labels_and_refuses_retired_ones() {
+    fn the_catalog_has_five_models_with_labels_and_refuses_parked_ones() {
         let labels: Vec<_> = model_catalog()
             .into_iter()
             .map(|m| (m.model, m.label))
@@ -1195,11 +1188,6 @@ mod tests {
                 ("fable", "fable"),
                 ("sonnet", "sonnet"),
                 ("haiku", "haiku"),
-                ("gpt-6.2-sol", "sol"),
-                ("gpt-6.2-astra", "astra"),
-                ("gpt-6.1-sol", "sol-6.1"),
-                ("gpt-6.1-terra", "terra"),
-                ("gpt-6-luna", "luna"),
                 ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "dsf"),
             ]
             .map(|(m, l)| (m.to_owned(), l.to_owned()))
@@ -1212,17 +1200,21 @@ mod tests {
             boblm_tuning::model_display("gpt-6.2-sol"),
             "sol (gpt-6.2-sol)"
         );
-        for id in ["gpt-6.1-sol", "gpt-6.2-sol", "gpt-6.2-astra"] {
-            assert_eq!(check_choice(id, Some("max")), Ok(Agent::Codex));
-            assert!(check_choice(id, Some("ultra")).is_err());
+        for id in [
+            "gpt-6.1-sol",
+            "gpt-6.2-sol",
+            "gpt-6.2-astra",
+            "gpt-6.1-terra",
+            "gpt-6-luna",
+        ] {
+            let parked = check_choice(id, Some("high")).unwrap_err();
+            assert!(
+                parked.contains("not a model this server offers"),
+                "{parked}"
+            );
         }
         assert_eq!(boblm_tuning::model_display("haiku"), "haiku");
         assert_eq!(check_choice("haiku", Some("high")), Ok(Agent::Claude));
-        assert_eq!(
-            check_choice("gpt-6.1-terra", Some("medium")),
-            Ok(Agent::Codex)
-        );
-        assert!(check_choice("gpt-6.1-terra", Some("ultra")).is_err());
         assert!(check_choice("gpt-5", None).is_err());
     }
 
@@ -1238,7 +1230,11 @@ mod tests {
         assert!(create(json!({})).is_ok());
         let none = create(json!({"projectId":" "})).unwrap_err();
         assert!(none.contains("Add a project"), "{none}");
-        assert!(create(json!({"model":"gpt-6-luna","effort":"low"})).is_ok());
+        assert!(
+            create(json!({"model":"gpt-6-luna","effort":"low"}))
+                .unwrap_err()
+                .contains("not a model this server offers")
+        );
         assert!(
             create(json!({"model":"nope"}))
                 .unwrap_err()

@@ -64,10 +64,14 @@ remain readable. Reviewers do independent code review; implementers own
 implementation and repairs.
 
 `CODEX_PLAN_ROUTING_ENABLED` and `OPENAI_API_ROUTING_ENABLED` are documented
-tunables, both true. Disabling the first skips the Sol 6.2 plan step;
-disabling the second skips Luna API reviews. The route reason names the flag,
-for example "disabled by CODEX_PLAN_ROUTING_ENABLED". Drivers, the model catalog
-and explicit model choices keep working. There is no settings screen (ADR 0018).
+tunables, both false while the Codex models are parked. The first gates the Sol
+6.2 plan step; the second gates Luna API reviews. With both off, implementers run
+on Sonnet and reviewers on Haiku. Parked models live in `PARKED_MODELS`: stored
+chats keep their labels, but no chat can be created with or switched to them.
+Restoring Codex means moving the entries back into `MODELS` and turning the
+flags back on. The route reason names the flag,
+for example "disabled by CODEX_PLAN_ROUTING_ENABLED". The Codex driver stays in
+place. There is no settings screen (ADR 0018).
 
 The OpenAI API credit is reserved for Luna reviews. Implementers use the ordered
 Codex plan and Claude chain above.

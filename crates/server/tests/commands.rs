@@ -753,23 +753,24 @@ async fn the_model_chosen_for_a_chat_decides_its_agent_and_it_cannot_change() {
         serde_json::json!({"projectId":P1,"path":temp.path()}),
     )
     .await;
-    let (status, codex) = command(
+    let dsf = boblm_tuning::MODEL_DEEPSEEK_V41_FLASH;
+    let (status, pi) = command(
         &router,
         "createSession",
-        serde_json::json!({"sessionId":"c","projectId":P1,"model":"gpt-6-luna","effort":"low"}),
+        serde_json::json!({"sessionId":"c","projectId":P1,"model":dsf,"effort":"high"}),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{codex}");
-    assert_eq!(codex["agent"], "codex");
+    assert_eq!(status, StatusCode::OK, "{pi}");
+    assert_eq!(pi["agent"], "pi");
     assert_eq!(
         (
-            codex["status"]["model"].as_str(),
-            codex["status"]["effort"].as_str()
+            pi["status"]["model"].as_str(),
+            pi["status"]["effort"].as_str()
         ),
-        (Some("gpt-6-luna"), Some("low"))
+        (Some(dsf), Some("high"))
     );
     assert_eq!(
-        codex["status"]["selectionPending"], false,
+        pi["status"]["selectionPending"], false,
         "a fresh chat has nothing pending"
     );
     let (_, claude) = command(
@@ -783,20 +784,31 @@ async fn the_model_chosen_for_a_chat_decides_its_agent_and_it_cannot_change() {
     let (status, bad) = command(
         &router,
         "createSession",
-        serde_json::json!({"sessionId":"x","projectId":P1,"model":"gpt-6-luna","effort":"ultra"}),
+        serde_json::json!({"sessionId":"x","projectId":P1,"model":dsf,"effort":"low"}),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(
-        text(&bad).contains("does not accept")
-            && text(&bad).contains("low, medium, high, xhigh, max"),
+        text(&bad).contains("does not accept") && text(&bad).contains("medium, high"),
         "{bad}"
+    );
+    // Parked Codex models cannot start a chat.
+    let (status, parked) = command(
+        &router,
+        "createSession",
+        serde_json::json!({"sessionId":"y","projectId":P1,"model":"gpt-6-luna","effort":"low"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(
+        text(&parked).contains("not a model this server offers"),
+        "{parked}"
     );
     // Switching model works inside an agent, never across.
     let (status, _) = command(
         &router,
         "setModel",
-        serde_json::json!({"sessionId":"c","model":"gpt-6.1-sol","effort":"max"}),
+        serde_json::json!({"sessionId":"k","model":"sonnet","effort":"high"}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -809,7 +821,7 @@ async fn the_model_chosen_for_a_chat_decides_its_agent_and_it_cannot_change() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(
         text(&across).contains(
-            "This is a Codex chat, so it cannot switch to sonnet, a Claude model. Start a new chat"
+            "This is a Pi chat, so it cannot switch to sonnet, a Claude model. Start a new chat"
         ),
         "{across}"
     );

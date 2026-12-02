@@ -3,7 +3,7 @@
 
 Starts `$CODEX_BIN app-server` (default `codex`), does the same initialize handshake as the
 driver, calls model/list with includeHidden false, and compares ids with the Codex entries of
-MODELS in crates/tuning/src/lib.rs. Exit 0 when every catalog Codex model is listed, else 1.
+MODELS and PARKED_MODELS in crates/tuning/src/lib.rs. Exit 0 when every catalog Codex model is listed, else 1.
 """
 import json
 import os
@@ -19,7 +19,10 @@ TIMEOUT = 30
 
 def catalog(src):
     consts = dict(re.findall(r'pub const (\w+): &str = "([^"]*)";', src))
-    body = src.split("pub const MODELS", 1)[1].split("];", 1)[0]
+    body = "".join(
+        src.split(f"pub const {name}", 1)[1].split("];", 1)[0]
+        for name in ("MODELS", "PARKED_MODELS")
+    )
     ids = []
     for block in re.findall(r"ModelSpec \{(.*?)\}", body, re.S):
         ident = re.search(r"id:\s*(\w+)", block).group(1)
