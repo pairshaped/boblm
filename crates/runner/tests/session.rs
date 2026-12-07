@@ -3152,7 +3152,7 @@ async fn claude_api_billing_rejection_marks_only_its_account_until_the_monthly_r
         marks,
         vec![(
             boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A.into(),
-            boblm_tuning::claude_api_reset_at(before)
+            boblm_tuning::claude_api_reset_at(boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A, before)
         )]
     );
     assert!(

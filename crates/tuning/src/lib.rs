@@ -49,8 +49,9 @@ pub const ACK_DEADLINE_AFTER_RESULT: Duration = Duration::from_secs(30);
 /// Codex says nothing else while the provider compacts a large thread (30 to 120 seconds seen).
 pub const ACK_DEADLINE_DURING_COMPACTION: Duration = Duration::from_secs(300);
 /// Account A's monthly Claude Platform API credit grant day (UTC), independent of billing.
-/// Account B shares this day until the owner links it and confirms its grant day.
-pub const ANTHROPIC_API_CREDIT_RESET_DAY: u32 = 27;
+pub const ANTHROPIC_API_CREDIT_RESET_DAY_A: u32 = 27;
+/// Account B's monthly Claude Platform API credit grant day (UTC), as the owner recalls it.
+pub const ANTHROPIC_API_CREDIT_RESET_DAY_B: u32 = 7;
 /// Maximum recent command completions retained by a Codex driver.
 pub const BACKGROUND_COMPLETION_LIMIT: usize = 64;
 /// Longest a command completion remains available for an inventory notice.

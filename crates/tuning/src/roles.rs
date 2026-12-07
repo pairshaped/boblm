@@ -542,9 +542,19 @@ pub fn openai_api_reset_at(now: i64) -> i64 {
     credit_reset_at(now, OPENAI_API_CREDIT_RESET_DAY)
 }
 
-/// Next Claude Platform API credit grant, in UTC.
-pub fn claude_api_reset_at(now: i64) -> i64 {
-    credit_reset_at(now, ANTHROPIC_API_CREDIT_RESET_DAY)
+/// The monthly credit grant day (UTC) of a Claude API account. An unknown key, such as an
+/// older account-less role mark, uses account A's day.
+pub fn claude_api_reset_day(account: &str) -> u32 {
+    if account == CLAUDE_ACCOUNT_KEY_API_B {
+        ANTHROPIC_API_CREDIT_RESET_DAY_B
+    } else {
+        ANTHROPIC_API_CREDIT_RESET_DAY_A
+    }
+}
+
+/// Next credit grant of a Claude Platform API account, in UTC.
+pub fn claude_api_reset_at(account: &str, now: i64) -> i64 {
+    credit_reset_at(now, claude_api_reset_day(account))
 }
 
 fn credit_reset_at(now: i64, reset_day: u32) -> i64 {
@@ -1732,20 +1742,32 @@ mod tests {
     #[test]
     fn api_reset_uses_each_providers_configured_utc_credit_day() {
         assert_eq!(crate::OPENAI_API_CREDIT_RESET_DAY, 1);
-        assert_eq!(crate::ANTHROPIC_API_CREDIT_RESET_DAY, 27);
-        let claude_day = crate::ANTHROPIC_API_CREDIT_RESET_DAY;
+        assert_eq!(crate::ANTHROPIC_API_CREDIT_RESET_DAY_A, 27);
+        assert_eq!(crate::ANTHROPIC_API_CREDIT_RESET_DAY_B, 7);
+        let a = crate::CLAUDE_ACCOUNT_KEY_API_A;
+        let claude_day = crate::ANTHROPIC_API_CREDIT_RESET_DAY_A;
         assert_eq!(
-            claude_api_reset_at(days_from_civil(2026, 12, 1) * 86_400),
+            claude_api_reset_at(a, days_from_civil(2026, 12, 1) * 86_400),
             days_from_civil(2026, 12, claude_day) * 86_400
         );
         assert_eq!(
-            claude_api_reset_at(days_from_civil(2026, 12, claude_day) * 86_400),
+            claude_api_reset_at(a, days_from_civil(2026, 12, claude_day) * 86_400),
             days_from_civil(2027, 1, claude_day) * 86_400
         );
         assert_eq!(
-            claude_api_reset_at(days_from_civil(2026, 12, 31) * 86_400),
+            claude_api_reset_at(a, days_from_civil(2026, 12, 31) * 86_400),
             days_from_civil(2027, 1, claude_day) * 86_400
         );
+        let b = crate::CLAUDE_ACCOUNT_KEY_API_B;
+        assert_eq!(
+            claude_api_reset_at(b, days_from_civil(2026, 12, 1) * 86_400),
+            days_from_civil(2026, 12, 7) * 86_400
+        );
+        assert_eq!(
+            claude_api_reset_at(b, days_from_civil(2026, 12, 27) * 86_400),
+            days_from_civil(2027, 1, 7) * 86_400
+        );
+        assert_eq!(claude_api_reset_day("legacy-role-mark"), claude_day);
         let noon = 12 * 3_600;
         let late_november = days_from_civil(2026, 11, 29) * 86_400 + noon;
         assert_eq!(

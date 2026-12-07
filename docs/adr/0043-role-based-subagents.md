@@ -88,10 +88,10 @@ account matches. Claude marks the individual account, including for explicitly
 created chats. The Haiku step tries enabled API accounts in configuration order. An
 OpenAI API quota or billing mark lasts until the start of the next OPENAI_API_CREDIT_RESET_DAY (the 1st, the ChatGPT plan renewal date) UTC, or the month's
 last day when it is shorter. The Claude API account has $200 of monthly credit;
-quota or billing rejection marks that API account exhausted until the next
-`ANTHROPIC_API_CREDIT_RESET_DAY` UTC, the 27th. This is account A's monthly credit
-grant day, independent of billing. Account B shares it until the owner links B
-and confirms its grant day. It uses exhaustion marks, without the Claude plan cutoff. A mark with no known reset is
+quota or billing rejection marks that API account exhausted until its next monthly
+credit grant day UTC, independent of billing: the 27th for A
+(`ANTHROPIC_API_CREDIT_RESET_DAY_A`) and the 7th for B (`ANTHROPIC_API_CREDIT_RESET_DAY_B`).
+It uses exhaustion marks, without the Claude plan cutoff. A mark with no known reset is
 retried after `ROLE_EXHAUSTION_RETRY` (one hour). The resolver reads the marks in
 the same request that chooses a route, so a marked step is skipped immediately.
 

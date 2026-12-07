@@ -1326,7 +1326,7 @@ impl Actor {
                     )
                 })
             } else {
-                boblm_tuning::claude_api_reset_at(now)
+                boblm_tuning::claude_api_reset_at(&key, now)
             };
             store.exhaust_claude_account(&id, &key, until, plan)
         })
@@ -1423,7 +1423,10 @@ impl Actor {
                     .unwrap_or(i64::MAX),
             ),
             boblm_tuning::AccountKind::OpenAiApi => boblm_tuning::openai_api_reset_at(now),
-            boblm_tuning::AccountKind::ClaudeApi => boblm_tuning::claude_api_reset_at(now),
+            // Unreachable today (Claude marks are per account above); kept on A's day.
+            boblm_tuning::AccountKind::ClaudeApi => {
+                boblm_tuning::claude_api_reset_at(boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A, now)
+            }
             boblm_tuning::AccountKind::DeepSeek => now.saturating_add(
                 i64::try_from(boblm_tuning::ROLE_EXHAUSTION_RETRY.as_secs()).unwrap_or(i64::MAX),
             ),

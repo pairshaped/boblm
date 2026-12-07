@@ -157,9 +157,18 @@ where
             "Could not check which Claude API account has credit: {error}. Try the search again."
         )
     };
+    let resets = accounts
+        .iter()
+        .map(|account| {
+            format!(
+                "day {} for {account}",
+                tuning::claude_api_reset_day(account)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
     let next_step = format!(
-        "Add credit in the Claude Console, or wait for the monthly credit reset on day {} (UTC).",
-        tuning::ANTHROPIC_API_CREDIT_RESET_DAY
+        "Add credit in the Claude Console, or wait for the monthly credit reset ({resets}, UTC)."
     );
     let mut refused: Option<String> = None;
     for &account in accounts {
@@ -189,7 +198,7 @@ where
                 message,
                 exhausted: true,
             }) => {
-                let until = tuning::claude_api_reset_at(now);
+                let until = tuning::claude_api_reset_at(account, now);
                 let writer = store.clone();
                 // A failed mark only costs one more refused call next time, so the search goes on.
                 match tokio::task::spawn_blocking(move || {
