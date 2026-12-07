@@ -296,25 +296,34 @@ pub fn choose_api_from(
         if key == CLAUDE_ACCOUNT_KEY_API_A && legacy {
             continue;
         }
-        if marks
-            .iter()
-            .any(|(candidate, until)| candidate == key && *until > now)
-        {
-            continue;
+        if api_has_credit(&reader, &marks, key, now)? {
+            return Ok(Some(key));
         }
-        let usage = reader
-            .account_usage("claude", key)
-            .map_err(|error| error.to_string())?;
-        if usage
-            .as_ref()
-            .and_then(|usage| usage.credits.as_ref())
-            .is_some_and(|reading| reading.balance.is_some_and(|balance| balance <= 0.0))
-        {
-            continue;
-        }
-        return Ok(Some(key));
     }
     Ok(None)
+}
+
+/// Whether an API account may spend credit now: no unexpired quota or billing mark and no
+/// recorded empty balance. An unknown balance counts as credit.
+pub fn api_has_credit(
+    reader: &boblm_store::Reader,
+    marks: &[(String, i64)],
+    key: &str,
+    now: i64,
+) -> Result<bool, String> {
+    if marks
+        .iter()
+        .any(|(candidate, until)| candidate == key && *until > now)
+    {
+        return Ok(false);
+    }
+    let usage = reader
+        .account_usage("claude", key)
+        .map_err(|error| error.to_string())?;
+    Ok(!usage
+        .as_ref()
+        .and_then(|usage| usage.credits.as_ref())
+        .is_some_and(|reading| reading.balance.is_some_and(|balance| balance <= 0.0)))
 }
 
 /// Only API children receive a key. Subscription children cannot inherit API authentication.

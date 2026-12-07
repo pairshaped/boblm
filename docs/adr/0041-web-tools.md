@@ -53,12 +53,20 @@ production policy always refuses loopback.
 
 ## Credentials
 
-web_search uses the Claude API key of the first account in `CLAUDE_API_ACCOUNTS`, read
-with `claude_account::api_key` from the SOPS file named by `CLAUDE_API_SOPS_FILE` (the
-object-key path in `CLAUDE_API_SOPS_KEY_A` for account A), through the same one-key SOPS
+web_search tries the accounts in `CLAUDE_API_ACCOUNTS` in order. It reads each key with
+`claude_account::api_key` from the SOPS file named by `CLAUDE_API_SOPS_FILE` (the
+object-key path in `CLAUDE_API_SOPS_KEY_A` or `_B`), through the same one-key SOPS
 boundary the Pi driver uses (ADR 0026). The value goes into the `x-api-key` header of one
 request and is never logged, stored, cached in a file, or put on a command line. Usage is
-paid from that account's API credit.
+paid from the answering account's API credit.
+
+It skips an account with an unexpired quota mark or a recorded empty balance, the same
+per-account checks Haiku reviewer routing uses (ADR 0047). When Claude refuses an account with
+HTTP 402, or with a 400 or 403 whose reason names credit or quota, web_search marks it until
+the monthly credit reset and tries the next account. A 429 or 529 is a passing limit and never
+marks an account. Any other
+failure, such as a bad key, an outage or a timeout, is returned as is, so a broken account is
+reported instead of quietly bypassed.
 
 ## Untrusted content
 

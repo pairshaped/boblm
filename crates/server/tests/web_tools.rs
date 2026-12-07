@@ -173,6 +173,181 @@ async fn web_search_reports_a_provider_error_with_its_reason() {
     assert!(error.contains("credit balance"), "{error}");
 }
 
+/// Account A's key is out of credit, B's works, C's is refused as invalid, D's hits a
+/// per-minute limit worded as a quota, and E's gets a 402. Each call records the key it used.
+async fn messages_by_key(
+    axum::extract::State(calls): axum::extract::State<Arc<std::sync::Mutex<Vec<String>>>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let key = headers
+        .get("x-api-key")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("missing")
+        .to_owned();
+    calls.lock().unwrap().push(key.clone());
+    let refusal = |status: StatusCode, kind: &str, message: &str| {
+        (
+            status,
+            [(header::CONTENT_TYPE, "application/json")],
+            json!({"type":"error","error":{"type":kind,"message":message}}).to_string(),
+        )
+            .into_response()
+    };
+    match key.as_str() {
+        "key-a" => messages_provider_error().await,
+        "key-d" => refusal(
+            StatusCode::TOO_MANY_REQUESTS,
+            "rate_limit_error",
+            "Requests per minute quota reached, retry in 20 seconds",
+        ),
+        "key-e" => refusal(StatusCode::PAYMENT_REQUIRED, "billing_error", "Payment required"),
+        "key-c" => (
+            StatusCode::UNAUTHORIZED,
+            [(header::CONTENT_TYPE, "application/json")],
+            json!({"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}).to_string(),
+        )
+            .into_response(),
+        _ => messages_ok(headers, body).await,
+    }
+}
+
+async fn search_accounts_fake(
+    store: &Store,
+    accounts: &[&'static str],
+) -> (Result<serde_json::Value, String>, Vec<String>) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (base, server) = serve(
+        Router::new()
+            .route("/v1/messages", post(messages_by_key))
+            .with_state(calls.clone()),
+    )
+    .await;
+    let result = web::search_accounts(
+        store,
+        accounts,
+        "rust language",
+        &format!("{base}/v1/messages"),
+        Duration::from_secs(5),
+        |account| async move {
+            Ok(match account {
+                API_A => "key-a",
+                API_B => "key-b",
+                "claude-api-d" => "key-d",
+                "claude-api-e" => "key-e",
+                _ => "key-c",
+            }
+            .to_owned())
+        },
+    )
+    .await;
+    server.abort();
+    let calls = calls.lock().unwrap().clone();
+    (result, calls)
+}
+
+const API_A: &str = boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A;
+const API_B: &str = boblm_tuning::CLAUDE_ACCOUNT_KEY_API_B;
+
+fn search_store() -> (tempfile::TempDir, Store) {
+    let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
+    let store = Store::open(temp.path().join("web.sqlite")).unwrap();
+    (temp, store)
+}
+
+#[tokio::test]
+async fn web_search_moves_to_the_next_api_account_when_one_is_out_of_credit() {
+    let (_temp, store) = search_store();
+    let accounts = &[API_A, API_B];
+    let (result, calls) = search_accounts_fake(&store, accounts).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(calls, ["key-a", "key-b"]);
+    let marks = store
+        .reader()
+        .unwrap()
+        .claude_account_exhaustions()
+        .unwrap();
+    assert!(marks.iter().any(|(key, _)| key == API_A), "{marks:?}");
+    // The mark is shared with reviewer routing, so the next search skips A entirely.
+    let (result, calls) = search_accounts_fake(&store, accounts).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(calls, ["key-b"]);
+}
+
+#[tokio::test]
+async fn web_search_reports_when_every_api_account_is_out_of_credit() {
+    let (_temp, store) = search_store();
+    let (result, calls) = search_accounts_fake(&store, &[API_A]).await;
+    let error = result.unwrap_err();
+    assert!(error.contains("credit balance"), "{error}");
+    assert_eq!(calls, ["key-a"]);
+    let (result, calls) = search_accounts_fake(&store, &[API_A]).await;
+    let error = result.unwrap_err();
+    assert!(error.contains("Every Claude API account"), "{error}");
+    assert!(calls.is_empty(), "{calls:?}");
+}
+
+#[tokio::test]
+async fn web_search_does_not_hide_a_non_credit_failure_behind_the_next_account() {
+    let (_temp, store) = search_store();
+    let (result, calls) = search_accounts_fake(&store, &["claude-api-c", API_B]).await;
+    let error = result.unwrap_err();
+    assert!(error.contains("401"), "{error}");
+    assert_eq!(calls, ["key-c"]);
+    assert!(
+        store
+            .reader()
+            .unwrap()
+            .claude_account_exhaustions()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn web_search_treats_a_402_as_out_of_credit_and_moves_on() {
+    let (_temp, store) = search_store();
+    let (result, calls) = search_accounts_fake(&store, &["claude-api-e", API_B]).await;
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(calls, ["key-e", "key-b"]);
+    let marks = store
+        .reader()
+        .unwrap()
+        .claude_account_exhaustions()
+        .unwrap();
+    assert!(
+        marks.iter().any(|(key, _)| key == "claude-api-e"),
+        "{marks:?}"
+    );
+}
+
+#[tokio::test]
+async fn web_search_never_marks_an_account_for_a_per_minute_limit_worded_as_a_quota() {
+    let (_temp, store) = search_store();
+    let (result, calls) = search_accounts_fake(&store, &["claude-api-d", API_B]).await;
+    let error = result.unwrap_err();
+    assert!(error.contains("429"), "{error}");
+    assert_eq!(calls, ["key-d"]);
+    assert!(
+        store
+            .reader()
+            .unwrap()
+            .claude_account_exhaustions()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn web_search_keeps_an_earlier_credit_refusal_when_a_later_account_fails_otherwise() {
+    let (_temp, store) = search_store();
+    let (result, calls) = search_accounts_fake(&store, &[API_A, "claude-api-c"]).await;
+    let error = result.unwrap_err();
+    assert!(error.contains("401"), "{error}");
+    assert!(error.contains("credit balance"), "{error}");
+    assert_eq!(calls, ["key-a", "key-c"]);
+}
+
 #[tokio::test]
 async fn web_search_turns_a_server_tool_error_object_into_an_error() {
     let error = search_fake(

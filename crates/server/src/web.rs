@@ -88,9 +88,25 @@ async fn read_bounded(
     Ok(body)
 }
 
+/// A failed web search. `exhausted` means Claude refused the account for quota or credit,
+/// so another API account may still answer.
+struct SearchError {
+    message: String,
+    exhausted: bool,
+}
+
+impl From<String> for SearchError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            exhausted: false,
+        }
+    }
+}
+
 /// The `message` from a Claude error reply, bounded, with a next step. The API key is
 /// sent as a header, so the body never carries it.
-fn provider_error(status: reqwest::StatusCode, body: &[u8]) -> String {
+fn provider_error(status: reqwest::StatusCode, body: &[u8]) -> SearchError {
     let detail = serde_json::from_slice::<Value>(body)
         .ok()
         .and_then(|v| {
@@ -101,24 +117,111 @@ fn provider_error(status: reqwest::StatusCode, body: &[u8]) -> String {
         })
         .unwrap_or_else(|| String::from_utf8_lossy(body).trim().to_owned());
     let detail = detail.chars().take(300).collect::<String>();
+    // Only a billing status, or a request refusal whose reason names credit or quota, marks the
+    // account. A 429 or 529 is a passing limit even when its wording mentions a quota.
+    let exhausted = status == reqwest::StatusCode::PAYMENT_REQUIRED
+        || (matches!(status.as_u16(), 400 | 403) && tuning::is_provider_exhaustion(&detail));
     let detail = if detail.is_empty() {
         "it gave no reason".to_owned()
     } else {
         detail
     };
-    format!(
-        "Claude refused the web search (HTTP {status}): {detail}. Check the Claude API key and its credit, then try again."
-    )
+    let message = if exhausted {
+        format!("Claude refused the web search for credit or quota (HTTP {status}): {detail}.")
+    } else {
+        format!(
+            "Claude refused the web search (HTTP {status}): {detail}. Check the Claude API key and its credit, then try again."
+        )
+    };
+    SearchError { message, exhausted }
 }
 
-/// Ask the Claude Messages API's server-side web search tool and return its answer plus
-/// cited sources. The endpoint comes from the caller so tests can point it at a fake server.
-pub async fn search(
+/// Search with each usable Claude API account in order. A quota or credit refusal marks that
+/// account exhausted until its credit resets (the mark Haiku reviewer routing also skips) and
+/// moves on; any other failure is returned so a bad key or outage stays visible.
+pub async fn search_accounts<F, Fut>(
+    store: &boblm_store::Store,
+    accounts: &[&'static str],
     query: &str,
-    key: &str,
     endpoint: &str,
     timeout: std::time::Duration,
-) -> Result<Value, String> {
+    load_key: F,
+) -> Result<Value, String>
+where
+    F: Fn(&'static str) -> Fut,
+    Fut: std::future::Future<Output = Result<String, String>>,
+{
+    let query = validated_query(query)?;
+    let unavailable = |error: String| {
+        format!(
+            "Could not check which Claude API account has credit: {error}. Try the search again."
+        )
+    };
+    let next_step = format!(
+        "Add credit in the Claude Console, or wait for the monthly credit reset on day {} (UTC).",
+        tuning::ANTHROPIC_API_CREDIT_RESET_DAY
+    );
+    let mut refused: Option<String> = None;
+    for &account in accounts {
+        let now = crate::schedule::now_ms() / 1000;
+        let reader_store = store.clone();
+        let usable = tokio::task::spawn_blocking(move || {
+            let reader = reader_store.reader().map_err(|error| error.to_string())?;
+            let marks = reader
+                .claude_account_exhaustions()
+                .map_err(|error| error.to_string())?;
+            crate::claude_account::api_has_credit(&reader, &marks, account, now)
+        })
+        .await
+        .map_err(|error| unavailable(error.to_string()))?
+        .map_err(unavailable)?;
+        if !usable {
+            continue;
+        }
+        let earlier = |message: String| match &refused {
+            Some(previous) => format!("{message} Before that, account {previous}"),
+            None => message,
+        };
+        let key = load_key(account).await.map_err(earlier)?;
+        match search_once(query, &key, endpoint, timeout).await {
+            Ok(value) => return Ok(value),
+            Err(SearchError {
+                message,
+                exhausted: true,
+            }) => {
+                let until = tuning::claude_api_reset_at(now);
+                let writer = store.clone();
+                // A failed mark only costs one more refused call next time, so the search goes on.
+                match tokio::task::spawn_blocking(move || {
+                    writer.exhaust_claude_account("", account, until, false)
+                })
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(error)) => eprintln!(
+                        "Could not mark Claude API account {account} out of credit after a web search refusal: {error}. It will be tried again on the next search."
+                    ),
+                    Err(error) => eprintln!(
+                        "Could not mark Claude API account {account} out of credit after a web search refusal: {error}. It will be tried again on the next search."
+                    ),
+                }
+                refused = Some(format!("{account}: {message}"));
+            }
+            Err(error) => return Err(earlier(error.message)),
+        }
+    }
+    Err(match refused {
+        Some(refusal) => format!(
+            "No Claude API account could answer the web search. The last refusal was {refusal} {next_step}"
+        ),
+        None => format!(
+            "Every Claude API account is out of credit or was refused for quota, so web_search has no account to use. {next_step}"
+        ),
+    })
+}
+
+/// The trimmed query, refused when empty or over the length limit.
+fn validated_query(query: &str) -> Result<&str, String> {
     let query = query.trim();
     if query.is_empty() {
         return Err("web_search needs a non-empty query; give the words to search for.".into());
@@ -130,6 +233,28 @@ pub async fn search(
             tuning::WEB_SEARCH_MAX_QUERY_CHARS
         ));
     }
+    Ok(query)
+}
+
+/// Ask the Claude Messages API's server-side web search tool and return its answer plus
+/// cited sources. The endpoint comes from the caller so tests can point it at a fake server.
+pub async fn search(
+    query: &str,
+    key: &str,
+    endpoint: &str,
+    timeout: std::time::Duration,
+) -> Result<Value, String> {
+    search_once(validated_query(query)?, key, endpoint, timeout)
+        .await
+        .map_err(|error| error.message)
+}
+
+async fn search_once(
+    query: &str,
+    key: &str,
+    endpoint: &str,
+    timeout: std::time::Duration,
+) -> Result<Value, SearchError> {
     // tool_choice stays automatic: the documented forced forms are rejected on several
     // current models, so the system prompt demands a search and the reply is checked.
     let request = json!({
@@ -187,7 +312,7 @@ pub async fn search(
             "Claude's web search reply was not the expected JSON ({e}). Try again; if it keeps failing, check WEB_SEARCH_MODEL and WEB_SEARCH_TOOL_TYPE in crates/tuning."
         )
     })?;
-    parse_search_reply(query, &reply)
+    parse_search_reply(query, &reply).map_err(SearchError::from)
 }
 
 /// Add a source unless its URL is empty, already listed, or over the source cap.
