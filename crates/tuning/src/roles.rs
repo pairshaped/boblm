@@ -490,10 +490,28 @@ pub struct ExhaustedStep {
     pub until: i64,
 }
 
-/// Whether a provider error is a quota or billing rejection rather than a rate limit.
+/// Whether a provider error is a quota or billing rejection rather than a rate limit. Only
+/// named billing phrases count, and a limit with a time window ("per minute", TPM) is always a
+/// passing rate limit, because a match marks the account until its monthly reset.
 pub fn is_provider_exhaustion(text: &str) -> bool {
     let text = text.to_ascii_lowercase();
-    let explicit = [
+    let windowed = [
+        "per minute",
+        "per-minute",
+        "per min",
+        "per second",
+        "per-second",
+        "per hour",
+        "per-hour",
+        "(rpm)",
+        "(tpm)",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle));
+    if windowed {
+        return false;
+    }
+    [
         "insufficient_quota",
         "insufficient quota",
         "exceeded your current quota",
@@ -515,8 +533,7 @@ pub fn is_provider_exhaustion(text: &str) -> bool {
         "http 402",
     ]
     .iter()
-    .any(|needle| text.contains(needle));
-    explicit || (text.contains("quota") && !text.contains("rate limit"))
+    .any(|needle| text.contains(needle))
 }
 
 /// When the OpenAI API credit next resets: the start of OPENAI_API_CREDIT_RESET_DAY (UTC),
@@ -1686,15 +1703,30 @@ mod tests {
     }
 
     #[test]
-    fn provider_exhaustion_does_not_treat_a_rate_limit_as_a_quota_rejection() {
-        assert!(is_provider_exhaustion(
-            "You exceeded your current quota, please check your plan and billing details"
-        ));
-        assert!(is_provider_exhaustion("insufficient_quota"));
-        assert!(is_provider_exhaustion("402 Payment Required"));
-        assert!(is_provider_exhaustion("The credit balance is too low"));
-        assert!(!is_provider_exhaustion("429 Too Many Requests"));
-        assert!(!is_provider_exhaustion("rate limit reached for requests"));
+    fn provider_exhaustion_matches_billing_phrases_and_never_a_windowed_limit() {
+        for text in [
+            "You exceeded your current quota, please check your plan and billing details",
+            "insufficient_quota",
+            "402 Payment Required",
+            "The credit balance is too low",
+            "Claude reported an error: Your credit balance is too low to access the Anthropic API.",
+            "Insufficient Balance",
+            "Monthly quota exhausted for this organization",
+        ] {
+            assert!(is_provider_exhaustion(text), "{text}");
+        }
+        for text in [
+            "429 Too Many Requests",
+            "rate limit reached for requests",
+            "Requests per minute quota reached, retry in 20 seconds",
+            "Quota exceeded for requests per minute",
+            "This request would exceed your organization's rate limit of 50,000 input tokens per minute",
+            "Rate limit reached for gpt-6-luna on tokens per min (TPM): Limit 200000",
+            "The project quota is shown in the console",
+            "Overloaded",
+        ] {
+            assert!(!is_provider_exhaustion(text), "{text}");
+        }
     }
 
     #[test]

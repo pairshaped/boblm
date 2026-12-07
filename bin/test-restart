@@ -14,6 +14,17 @@ if [[ \$* == *ExecStart* ]]; then echo "{ path=$work/boblm ; argv[]=$work/boblm 
 echo "\$*" >> "$work/calls"
 SH
 chmod +x "$work/bin/systemctl"
+# bin/restart's settle pause runs this sleep. When $work/on-settle holds SQL, the pause applies
+# it once, so work arriving mid-pause is simulated without racing a background timer.
+cat > "$work/bin/sleep" <<SH
+#!/usr/bin/env bash
+if [[ -f "$work/on-settle" ]]; then
+  sqlite3 -cmd ".timeout 5000" "\$BOBLM_DB" < "$work/on-settle"
+  rm -f "$work/on-settle"
+fi
+PATH=\${PATH#"$work/bin:"} exec sleep "\$@"
+SH
+chmod +x "$work/bin/sleep"
 export PATH="$work/bin:$PATH" BOBLM_DB="$work/db.sqlite" BOBLM_SETTLE=0
 
 sqlite3 "$BOBLM_DB" "
@@ -50,7 +61,7 @@ grep -q "Idle chat\|Archived busy" <<<"$out" && fail "idle and archived chats mu
 [[ -z $(calls) ]] || fail "systemctl must not run after a timed-out wait"
 
 # --wait proceeds once the chat goes idle.
-( sleep 1; sqlite3 "$BOBLM_DB" "insert into events values ('a', 2, 'state_summary', '{\"turnActive\":false,\"dispatching\":0,\"stopping\":false}')" ) &
+( sleep 1; sqlite3 -cmd ".timeout 5000" "$BOBLM_DB" "insert into events values ('a', 2, 'state_summary', '{\"turnActive\":false,\"dispatching\":0,\"stopping\":false}')" ) &
 "$here/restart" --wait 10 >/dev/null || fail "--wait should restart once idle"
 grep -q "restart boblm" <<<"$(calls)" || fail "--wait should restart the unit"
 wait
@@ -79,10 +90,10 @@ grep -q "restart boblm" <<<"$(calls)" || fail "held queue should still restart"
 sqlite3 "$BOBLM_DB" "insert into events values ('a', 6, 'state_summary', '{\"turnActive\":false,\"dispatching\":0,\"stopping\":false,\"queueHeld\":false}')"
 rm -f "$work/calls"
 sqlite3 "$BOBLM_DB" "update messages set delivery_state = 'started'"
-( sleep 1; sqlite3 "$BOBLM_DB" "insert into messages values ('m2', 'a', 2, 'queued')" ) &
-BOBLM_SETTLE=3 "$here/restart" >/dev/null 2>&1 && fail "work accepted during the settle pause must block the restart"
+echo "insert into messages values ('m2', 'a', 2, 'queued');" > "$work/on-settle"
+"$here/restart" >/dev/null 2>&1 && fail "work accepted during the settle pause must block the restart"
+[[ -f $work/on-settle ]] && fail "the settle pause should have run"
 [[ -z $(calls) ]] || fail "systemctl must not run when work arrives during settling"
-wait
 
 # Background work outlives the turn and blocks restart independently of messages.
 sqlite3 "$BOBLM_DB" "update messages set delivery_state = 'started';

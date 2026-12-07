@@ -98,7 +98,10 @@ the same request that chooses a route, so a marked step is skipped immediately.
 A provider error containing "Rate limit reached" and "tokens per min (TPM)" marks
 only the API reviewer step for `OPENAI_API_RATE_LIMIT_COOLDOWN` (two minutes),
 including when Codex says it will retry. A short cooldown cannot replace a longer
-quota or billing mark. Other rate limits leave exhaustion marks alone. If the
+quota or billing mark. Other rate limits leave exhaustion marks alone. Only named
+billing phrases (a low credit balance, insufficient quota, payment required) count as
+exhaustion, and an error that names a time window, such as per minute or TPM, never does,
+because a mark can last until the monthly reset. If the
 turn ends in error after a TPM rejection, the parent report says the review may
 be incomplete and suggests using `ping_peer` in a few seconds to continue.
 Nothing is resent automatically.
