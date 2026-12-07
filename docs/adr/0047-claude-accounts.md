@@ -8,9 +8,9 @@ and the isolated `claude-api-a` and `claude-api-b` homes. Plan A preserves
 Claude's default lookup when `CLAUDE_CONFIG_DIR` is unset, so its account file
 remains `~/.claude.json` and its transcripts remain under `~/.claude/projects`.
 
-`CLAUDE_PLAN_ACCOUNTS` and `CLAUDE_API_ACCOUNTS` enable accounts. Each starts
-with A only. Enable plan B after logging into its home once; enable API B after
-saving `ANTHROPIC_API_KEY_B` in the configured SOPS file. The login steps are in
+`CLAUDE_PLAN_ACCOUNTS` and `CLAUDE_API_ACCOUNTS` enable accounts; both A and B
+are enabled for each. A plan account needs its home logged in once; an API account
+needs its key (`ANTHROPIC_API_KEY_A` or `_B`) in the configured SOPS file. The login steps are in
 [Running BobLM](../running.md). There is no account picker or settings screen.
 
 ## New chats

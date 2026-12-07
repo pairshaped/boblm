@@ -85,8 +85,8 @@ pub const CLAUDE_ACCOUNT_KEY_API_B: &str = "claude-api-b";
 pub const CLAUDE_ACCOUNT_KEY_PLAN_A: &str = "claude-plan-a";
 /// Claude account key for the second subscription login.
 pub const CLAUDE_ACCOUNT_KEY_PLAN_B: &str = "claude-plan-b";
-/// Enabled API accounts, tried in this order. Add B after saving its SOPS key.
-pub const CLAUDE_API_ACCOUNTS: &[&str] = &[CLAUDE_ACCOUNT_KEY_API_A];
+/// Enabled API accounts, tried in this order.
+pub const CLAUDE_API_ACCOUNTS: &[&str] = &[CLAUDE_ACCOUNT_KEY_API_A, CLAUDE_ACCOUNT_KEY_API_B];
 /// SOPS-encrypted file containing Claude Platform API account keys.
 pub const CLAUDE_API_SOPS_FILE: &str = "~/.config/sops/user-secrets.yaml";
 /// Object-key path for Claude API account A, extracted without reading other secrets.
