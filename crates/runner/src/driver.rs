@@ -71,6 +71,11 @@ pub trait DriverFactory: Send + Sync {
     async fn copy_claude_transcript(&self, _session: &Session, _target: &str) -> io::Result<()> {
         Ok(())
     }
+    /// How long a chat's last turn result must be quiet before the runner moves it between
+    /// accounts. Tests shorten it; production uses `RUNNER_QUIET_PERIOD`.
+    fn account_move_quiet_period(&self) -> std::time::Duration {
+        boblm_tuning::RUNNER_QUIET_PERIOD
+    }
     async fn spawn(&self, session: &Session) -> io::Result<Box<dyn Driver>>;
     /// Read the provider account this child will run on, when its local files expose one.
     fn account_id(&self, _session: &Session) -> Option<String> {

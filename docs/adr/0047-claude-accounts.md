@@ -57,12 +57,20 @@ subscription spend cycle starts on the 26th, and the 7th for B
 
 ## Handoff
 
-The serialized runner checks for handoff at actor boundaries and at the usage
-poll interval. When its current plan is at the cutoff or has reported a usage
-limit, it can move to another enabled account below the cutoff. It requires no
-active turn, compaction, dispatch, pending acknowledgment, outstanding tool, or
-background job. A running child needs an available, empty job inventory.
-Owner Stop, archive and held queues retain their existing behavior.
+A running chat, root or subagent, moves to another plan account only when its current
+account has actually run out: a provider weekly usage-limit failure (below), or a weekly
+reading of 100% whose window has not reset. The routing cutoff plays no part: a chat at 98%
+or 99% keeps running on the account, so it uses the last of the allowance, and
+`CLAUDE_ACCOUNT_CUTOFF_PERCENT` governs only where new chats and role spawns go (above, and
+ADR 0043). The five-hour window never moves a chat.
+
+The serialized runner checks for handoff at actor boundaries and at the usage poll interval.
+When its current plan has run out it can move to another enabled account that has not. The
+destination does not need to clear the cutoff: a chat that cannot run a turn gains from any
+account with allowance left, and among those the one whose weekly reset comes first is
+chosen. A move requires no active turn, compaction, dispatch, pending acknowledgment,
+outstanding tool, or background job. A running child needs an available, empty job inventory.
+Owner Stop and archive retain their existing behavior; a held queue is covered below.
 
 The actor stops the idle child, copies the conversation's `projects/<project>/
 <conversation-id>.jsonl` and companion `<conversation-id>/` directories to the
@@ -79,11 +87,62 @@ its weekly reset, even if a bonus changes that account's reported usage. The
 prompt cache does not transfer between accounts, so the first resumed turn
 pays for the context again. If a
 reset is unknown, use one weekly window from the handoff. The exclusion survives
-runner replacement. A provider usage-limit failure also marks that account
-exhausted and records a pending continuation. The handoff transaction queues
-one automated note saying the last turn was cut off and asking the agent to
-continue. It never replays an uncertain message. With no eligible destination,
-the chat stays on its account and waits as before. API chats do not hand off.
+runner replacement.
+
+A move needs a quiet chat, the same test as the owner's manual move (below): the newest
+activity event is a turn result at least `RUNNER_QUIET_PERIOD` old. Claude starts a turn by
+itself when a background command finishes, and nothing marks that turn active, so a chat whose
+newest activity is anything but a result, such as a woken turn or a child that died mid-turn,
+does not move until that turn ends.
+
+On a plan account, every provider limit or billing error is classified by the window it
+names. A window counts only when it is attached to a limit word within two words ("weekly
+limit", "7-day usage limit", "weekly allowance", "5-hour limit", "5 hours limit", "session
+limit"), never as a bare word, and phrases match whole words: "weekly maintenance", "Weekly
+usage 60%", "15 hours" and "17 days" name nothing, and a message naming both windows is
+unknown. A message that names a window is a usage limit even if the generic phrases ("usage
+limit", "hit your limit") do not match it. Only the weekly allowance running out marks the
+account exhausted until its weekly reset: a message naming the weekly window always does, one
+naming the five-hour window never does, and one naming neither marks only when the account's
+weekly reading is at 100% and has not reset. A billing phrase on a plan chat is classified
+the same way and never marks the account by itself; only an API chat is marked on the plain
+billing phrase.
+
+The cut-off note follows whether the failure marked the account. A marked weekly cut-off
+keeps its pending continuation until a successful turn clears it, with no expiry, so a chat
+that waits days for a destination is still told to continue when it moves. An unmarked
+cut-off (a limit message naming no window, while the reading was below 100%) gets the note
+only when it is the chat's last provider error since its previous account change, within
+`CLAUDE_LIMIT_NOTE_WINDOW` (one hour) of the move, with no successful turn after it (a
+context-overflow result is not a success); its time comes from the event log. A five-hour
+limit never gets a note. The continuation row is dropped only together with the note that
+answers it. The note says the last turn was cut off and asks the agent to continue. It never
+replays an uncertain message. With no eligible destination, the chat stays on its account and
+waits as before. API chats do not hand off.
+
+A move also guards the background-job wake. A Claude chat that ended its turn waiting on a
+background command is woken by the command's completion notice, which lives inside the child
+the move stops. If the jobs finished (the move requires an empty inventory) before the notice
+started a turn, nothing would wake the chat on the new account. Because only a quiet chat
+moves, the handoff transaction reads the job snapshot that the latest turn result followed,
+among events after the chat's previous account change, so an old snapshot cannot trigger a
+second note. When it listed jobs, the transaction queues a note saying the chat moved while
+waiting on background commands, that the notices were lost, and to check each command's output
+and continue. No note is queued when the turn ended with no jobs, or when the notice's wake ran
+and ended before the move. When the cut-off note also applies, one combined note is queued. The
+manual move shares this transaction.
+
+A held chat reaches the same check. If the account has run out and nothing needs the owner,
+the move runs and clears the hold, so the queued note resumes the same conversation on the new
+account. That requires a hold made by the child going away, not by an owner Archive or Stop or
+by an error, and no live child, no queued, dispatching or uncertain message, no pending
+acknowledgment or outstanding tool. The runner keeps the last job inventory across the
+disconnect and refuses the move while it listed jobs, since a dead child's jobs are unknown.
+A child that died mid-turn is not quiet and does not move, except that a chat with no child
+whose newest activity is the usage-limit error that ended its turn skips the quiet test, since
+no result can come. Any uncertain message blocks every automatic move, held or not, because
+Resume, Retry or an owner send can lift a hold while the message stays uncertain. A failed copy holds the chat with
+its repair message and is not retried until the owner resumes it.
 
 The migration adds tables only. Existing runners retain their loaded behavior
 until replaced safely under ADR 0040. Enabling B requires rebuilding and safely

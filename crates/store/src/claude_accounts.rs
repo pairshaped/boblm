@@ -159,16 +159,32 @@ fn apply_handoff(
             until: *until,
         },
     )?;
-    if !sql::needs_continuation(tx, sql::NeedsContinuationParams { session })?.is_empty() {
+    // Callers move only a quiet chat: the newest activity is a turn result, so the jobs
+    // snapshot before the latest result is the inventory the last turn ended with. That turn
+    // relies on a job's completion notice to wake it, and the notice lives inside the child
+    // this move stops. The jobs have finished (a move needs an empty inventory) but no turn
+    // started, so nothing would wake the chat on the new account.
+    let lost_wake = sql::jobs_at_last_result(tx, sql::JobsAtLastResultParams { session })?
+        .first()
+        .is_some_and(
+            |tasks| matches!(tasks, Some(rusqlite::types::Value::Integer(count)) if *count > 0),
+        );
+    let cut_off = cut_off_recently(tx, session, now)?;
+    let content = match (lost_wake, cut_off) {
+        (false, false) => None,
+        (true, false) => Some(LOST_WAKE_NOTE.to_owned()),
+        (false, true) => Some(CUT_OFF_NOTE.to_owned()),
+        (true, true) => Some(format!("{CUT_OFF_NOTE} {LOST_WAKE_NOTE}")),
+    };
+    if let Some(content) = content {
         let uuid = uuid::Uuid::new_v4().to_string();
-        let content = "Your last turn was cut off by the Claude account limit. BobLM moved this conversation to another account. Continue from where you stopped.";
         crate::messages::sql::append(
             tx,
             crate::NewMessage {
                 uuid: &uuid,
                 session,
                 role: "user",
-                content,
+                content: &content,
                 delivery_state: "queued",
                 created_at: now,
             },
@@ -180,6 +196,9 @@ fn apply_handoff(
             serde_json::json!({"uuid":uuid,"role":"user","content":content,"delivery_state":"queued"}),
             now,
         )?;
+    }
+    // The row goes only with the note that answers it.
+    if cut_off {
         sql::clear_continuation(tx, sql::ClearContinuationParams { session })?;
     }
     crate::events::append(
@@ -190,4 +209,47 @@ fn apply_handoff(
         now,
     )?;
     Ok(())
+}
+
+const CUT_OFF_NOTE: &str = "Your last turn was cut off by the Claude account limit. BobLM moved this conversation to another account. Continue from where you stopped.";
+const LOST_WAKE_NOTE: &str = "BobLM moved this conversation to another Claude account while your last turn was waiting on background commands, and their completion notices were lost in the move. Check each command's output and exit status, then continue your work.";
+
+/// Whether the move needs a "your turn was cut off" note. A marked cut-off (a weekly limit that
+/// marked the account, so a continuation row exists) keeps its note until a successful turn
+/// clears the row, however long the chat waited for a destination. An unmarked cut-off, whose
+/// window the message did not name, counts only when it is the chat's last provider error since
+/// its previous account change, within `CLAUDE_LIMIT_NOTE_WINDOW` of the move, with no
+/// successful turn after it (a context-overflow result is not a success). A five-hour limit
+/// never gets a note. The failure time comes from the event log.
+fn cut_off_recently(tx: &rusqlite::Transaction<'_>, session: &str, now: i64) -> Result<bool> {
+    if !sql::needs_continuation(tx, sql::NeedsContinuationParams { session })?.is_empty() {
+        return Ok(true);
+    }
+    let Some(error) = sql::last_provider_error(tx, sql::LastProviderErrorParams { session })?.pop()
+    else {
+        return Ok(false);
+    };
+    let text = match error.text {
+        Some(rusqlite::types::Value::Text(text)) => text,
+        _ => String::new(),
+    };
+    let window = boblm_tuning::claude_limit_window(&text);
+    let window_ms =
+        i64::try_from(boblm_tuning::CLAUDE_LIMIT_NOTE_WINDOW.as_millis()).unwrap_or(i64::MAX);
+    let limit = boblm_tuning::is_claude_usage_limit(&text)
+        || window != boblm_tuning::ClaudeLimitWindow::Unknown;
+    if !limit
+        || window == boblm_tuning::ClaudeLimitWindow::FiveHour
+        || now.saturating_sub(error.created_at) > window_ms
+    {
+        return Ok(false);
+    }
+    Ok(sql::success_after(
+        tx,
+        sql::SuccessAfterParams {
+            session,
+            seq: error.seq,
+        },
+    )?
+    .is_empty())
 }

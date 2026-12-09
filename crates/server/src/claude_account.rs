@@ -194,26 +194,24 @@ pub fn handoff_target(
     if is_api(key) {
         return Ok(None);
     }
-    let mut accounts = plan_accounts(store, enabled)?;
+    let accounts = plan_accounts(store, enabled)?;
     let Some(source) = accounts.iter().find(|account| account.key == key) else {
         return Ok(None);
     };
-    if source.available(now) {
-        return Ok(None);
-    }
     let source_reset = source_reset(source, now);
     let visits = store
         .reader()
         .map_err(|error| error.to_string())?
         .claude_account_handoffs(&session.id)
         .map_err(|error| error.to_string())?;
-    accounts.retain(|account| {
-        account.key != key
-            && !visits
-                .iter()
-                .any(|(key, until)| key == account.key && *until > now)
-    });
-    let Some(target) = claude_accounts::choose(&accounts, now) else {
+    let excluded: Vec<&str> = visits
+        .iter()
+        .filter(|(_, until)| *until > now)
+        .map(|(key, _)| key.as_str())
+        .collect();
+    // Only an account that has actually run out moves a running chat; the routing cutoff
+    // that keeps new chats away does not.
+    let Some(target) = claude_accounts::switch_target(&accounts, key, &excluded, now) else {
         return Ok(None);
     };
     let data = store.path().parent().unwrap_or(Path::new("."));
@@ -575,6 +573,18 @@ mod routing_tests {
                 .unwrap()
                 .is_none()
         );
+        // New chats stay off A from 98%, but a chat already running on it is not moved at 98%
+        // or 99%: only a weekly reading of 100% or a usage-limit mark moves it.
+        for (step, used) in [98.0, 99.0, 99.99].into_iter().enumerate() {
+            usage(&store, "a", used, 200, 1001 + step as i64);
+            assert!(
+                handoff_target(&store, &session, enabled, 100)
+                    .unwrap()
+                    .is_none(),
+                "{used}"
+            );
+        }
+        usage(&store, "a", 100.0, 200, 1500);
         let change = handoff_target(&store, &session, enabled, 100)
             .unwrap()
             .unwrap();
@@ -585,7 +595,7 @@ mod routing_tests {
         // A bonus lowers A's usage within its existing reset window. Returning still
         // pays a full context cache miss, so the durable exclusion wins.
         store.set_session_account("b", Some("plan-b-id")).unwrap();
-        usage(&store, "b", 99.0, 300, 2000);
+        usage(&store, "b", 100.0, 300, 2000);
         store.create_session("a-reading", "/project", 1).unwrap();
         let id = account_id(_dir.path(), CLAUDE_ACCOUNT_KEY_PLAN_A)
             .unwrap_or_else(|| "plan-a-id".into());

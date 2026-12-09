@@ -483,6 +483,57 @@ pub fn is_claude_usage_limit(text: &str) -> bool {
     .any(|needle| text.contains(needle))
 }
 
+/// Which allowance window a Claude usage-limit message names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaudeLimitWindow {
+    FiveHour,
+    Weekly,
+    /// The message names no window, as in "You've hit your limit". The weekly reading decides.
+    Unknown,
+}
+
+/// The window a Claude usage-limit message names. A window counts only when it is attached to
+/// a limit word within two words ("weekly limit", "7-day usage limit", "5-hour limit",
+/// "session limit"), never as a bare word, so "weekly maintenance" and "Weekly usage 60%" name
+/// nothing. Phrases match whole words ("15 hours", "25 hour" and "17 days" are not windows),
+/// and a message naming both windows is unknown. Only a weekly limit moves a chat to another
+/// account; the five-hour window passes on its own.
+pub fn claude_limit_window(text: &str) -> ClaudeLimitWindow {
+    let text = text.to_ascii_lowercase();
+    let words: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let limit_word = |word: &&str| matches!(*word, "limit" | "limits" | "allowance" | "quota");
+    // True when `phrase` appears whole and a limit word follows within two more words.
+    let limited = |phrases: &[&[&str]]| {
+        phrases.iter().any(|phrase| {
+            words.windows(phrase.len()).enumerate().any(|(at, window)| {
+                window == *phrase && words.iter().skip(at + phrase.len()).take(2).any(limit_word)
+            })
+        })
+    };
+    let five_hour = limited(&[
+        &["5", "hour"],
+        &["5", "hours"],
+        &["five", "hour"],
+        &["five", "hours"],
+        &["5h"],
+        &["session"],
+    ]);
+    let weekly = limited(&[
+        &["weekly"],
+        &["7", "day"],
+        &["7", "days"],
+        &["seven", "day"],
+    ]);
+    match (five_hour, weekly) {
+        (true, false) => ClaudeLimitWindow::FiveHour,
+        (false, true) => ClaudeLimitWindow::Weekly,
+        _ => ClaudeLimitWindow::Unknown,
+    }
+}
+
 /// A step a provider quota or billing rejection marked exhausted until this Unix second.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExhaustedStep {
@@ -1804,6 +1855,59 @@ mod claude_limit_tests {
         assert!(!is_claude_usage_limit(
             "Claude reported an error: rate limit reached for requests"
         ));
+    }
+}
+
+#[cfg(test)]
+mod claude_limit_window_tests {
+    use super::*;
+    #[test]
+    fn claude_limit_messages_name_their_window_only_when_they_do() {
+        for text in [
+            "Claude reported an error: 5-hour limit reached. Resets 7pm.",
+            "Claude reported an error: 5-hour usage limit reached.",
+            "Claude reported an error: Five-hour usage limit reached.",
+            "Claude reported an error: You have hit your session limit.",
+            "Claude reported an error: 5 hours limit reached.",
+            "Claude reported an error: 5-hour limit reached. Quota exceeded for this window.",
+        ] {
+            assert_eq!(
+                claude_limit_window(text),
+                ClaudeLimitWindow::FiveHour,
+                "{text}"
+            );
+        }
+        for text in [
+            "Claude reported an error: Weekly limit reached. Resets Nov 10.",
+            "Claude reported an error: You have hit your 7-day usage limit.",
+            "Claude reported an error: You've hit your 7-day limit.",
+            "Claude reported an error: You've reached your weekly allowance.",
+        ] {
+            assert_eq!(
+                claude_limit_window(text),
+                ClaudeLimitWindow::Weekly,
+                "{text}"
+            );
+        }
+        for text in [
+            "Claude reported an error: You've hit your limit. Resets Nov 10.",
+            "Claude reported an error: 5-hour limit and weekly limit both differ",
+            "Claude reported an error: weekly session limit reached",
+            "Claude reported an error: limit resets in 15 hours",
+            "Claude reported an error: limit resets in 25 hour",
+            "Claude reported an error: your limit resets in 17 days",
+            "Claude reported an error: unsupported 15-hour batch",
+            "Claude reported an error: biweekly report failed",
+            "Overloaded. Weekly maintenance window in effect, retry later.",
+            "You've hit your limit. Resets 7pm. Weekly usage 60%.",
+            "Claude reported an error: session expired, log in again",
+        ] {
+            assert_eq!(
+                claude_limit_window(text),
+                ClaudeLimitWindow::Unknown,
+                "{text}"
+            );
+        }
     }
 }
 

@@ -376,6 +376,8 @@ impl RunningSession {
             compacting: false,
             held: true,
             hold_reason: None,
+            disconnect_hold: false,
+            last_jobs: None,
             stopped,
             stop_deadline: None,
             stop_replies: Vec::new(),
@@ -499,6 +501,12 @@ struct Actor {
     compacting: bool,
     held: bool,
     hold_reason: Option<String>,
+    /// The hold came from the child going away, not from an owner action or an error, so an
+    /// account move may clear it (ADR 0047).
+    disconnect_hold: bool,
+    /// The job inventory when the child last went away. A dead child's jobs are unknown, so
+    /// a move waits while this was non-empty.
+    last_jobs: Option<boblm_protocol::jobs::JobSnapshot>,
     stopped: bool,
     stop_deadline: Option<Instant>,
     stop_replies: Vec<oneshot::Sender<Result<Reply>>>,
@@ -585,6 +593,7 @@ impl Actor {
     fn release_hold(&mut self) {
         self.held = false;
         self.hold_reason = None;
+        self.disconnect_hold = false;
     }
     /// Expire queued, held and unconfirmed messages older than QUEUED_MESSAGE_MAX_AGE. Expiry
     /// never sends anything, so the never-replay rule holds (ADR 0004). The store conditionally
@@ -1063,6 +1072,7 @@ impl Actor {
                 self.db(move |store| store.set_archived(&id, archived))
                     .await?;
                 self.archive_after_stop = archived;
+                self.disconnect_hold = false;
                 if !archived {
                     // Reopening is the owner's act: schedules resume, as ADR 0022 says.
                     self.set_stopped(false).await?;
@@ -1297,6 +1307,34 @@ impl Actor {
         });
         self.refresh().await
     }
+    /// Whether a Claude plan limit failure is the weekly allowance running out. A message that
+    /// names its window decides; one that does not ("You've hit your limit") counts only when the
+    /// account's weekly reading says it has run out. The five-hour window never moves a chat
+    /// (ADR 0047).
+    async fn weekly_limit_reached(&self, window: boblm_tuning::ClaudeLimitWindow) -> Result<bool> {
+        match window {
+            boblm_tuning::ClaudeLimitWindow::FiveHour => Ok(false),
+            boblm_tuning::ClaudeLimitWindow::Weekly => Ok(true),
+            boblm_tuning::ClaudeLimitWindow::Unknown => {
+                let id = self.id.clone();
+                let now = now() / 1000;
+                self.db(move |store| {
+                    Ok(store
+                        .reader()?
+                        .account_usage_for_session(&id)?
+                        .and_then(|usage| usage.weekly)
+                        .is_some_and(|weekly| {
+                            boblm_tuning::claude_accounts::weekly_reading_exhausted(
+                                weekly.used_percent,
+                                weekly.resets_at,
+                                now,
+                            )
+                        }))
+                })
+                .await
+            }
+        }
+    }
     async fn mark_claude_exhaustion(&self) -> Result<()> {
         let session = self.session().await?;
         if session.agent != "claude" {
@@ -1334,6 +1372,34 @@ impl Actor {
     }
 
     async fn maybe_handoff_claude(&mut self) -> Result<()> {
+        // A held queue moves only when the hold came from the child going away and nothing in
+        // the queue needs the owner: no error hold (a failed copy holds by design), no live
+        // child, no owner Stop or Archive hold, and no queued, dispatching or uncertain input.
+        let was_held = self.held;
+        if was_held
+            && (!self.disconnect_hold
+                || self.hold_reason.is_some()
+                || self.driver.is_some()
+                || self.messages.values().any(|message| {
+                    matches!(
+                        message.delivery_state.as_str(),
+                        "queued" | "dispatching" | "uncertain"
+                    )
+                }))
+        {
+            return Ok(());
+        }
+        // An uncertain message may have reached the agent, and Resume, Retry or an owner send can
+        // lift the hold while it stays uncertain, so no automatic move happens while one exists.
+        if self
+            .messages
+            .values()
+            .any(|message| message.delivery_state == "uncertain")
+        {
+            return Ok(());
+        }
+        // The jobs of a child that went away are unknown unless they were seen to be none.
+        let jobs = self.jobs.as_ref().or(self.last_jobs.as_ref());
         if self.active
             || self.compacting
             || !self.pending.is_empty()
@@ -1344,7 +1410,7 @@ impl Actor {
                 .messages
                 .values()
                 .any(|message| message.delivery_state == "dispatching")
-            || !self.jobs.as_ref().map_or(self.driver.is_none(), |jobs| {
+            || !jobs.map_or(self.driver.is_none(), |jobs| {
                 jobs.available && jobs.tasks.is_empty()
             })
         {
@@ -1361,6 +1427,24 @@ impl Actor {
         else {
             return Ok(());
         };
+        // Claude starts a turn by itself when a background command finishes, and nothing marks
+        // it active here, so the move also needs the quiet test the owner's manual move uses.
+        let id = self.id.clone();
+        let activity = self
+            .db(move |store| store.reader()?.runner_restart_activity(&id))
+            .await?;
+        // A chat with no child whose newest activity is the limit error that ended its turn has
+        // nothing left to settle; the quiet test would wait forever for a result that cannot come.
+        let ended_by_limit = self.driver.is_none() && ends_in_limit_error(activity.as_ref());
+        if !ended_by_limit
+            && !quiet_for_move(
+                activity.as_ref(),
+                session.agent_session_id.is_some(),
+                self.factory.account_move_quiet_period(),
+            )
+        {
+            return Ok(());
+        }
         // The provider was drained at this actor boundary. No turn, write, or job can
         // start concurrently while the serialized actor stops and copies its transcript.
         if let Some(mut driver) = self.driver.take()
@@ -1371,6 +1455,7 @@ impl Actor {
             return Ok(());
         }
         self.jobs = None;
+        self.last_jobs = None;
         self.applied_choice = None;
         if let Err(error) = self
             .factory
@@ -1384,6 +1469,11 @@ impl Actor {
         let id = self.id.clone();
         self.db(move |store| store.handoff_claude_account(&id, &change, now()))
             .await?;
+        if was_held {
+            // The move is the repair: the next message, including the continuation note it
+            // just queued, resumes the same conversation on the new account.
+            self.release_hold();
+        }
         self.refresh().await
     }
 
@@ -1492,13 +1582,11 @@ impl Actor {
         loop {
             // A queued compaction marker wins over concurrently accepted input.
             self.consume_ready_events().await?;
-            if self.compacting
-                || self.held
-                || self.stop_deadline.is_some()
-                || self.session().await?.archived
-            {
+            if self.compacting || self.stop_deadline.is_some() || self.session().await?.archived {
                 break;
             }
+            // A held chat still reaches the account check: a dead child on an account that
+            // ran out would otherwise wait there for the owner.
             self.maybe_handoff_claude().await?;
             if self.held {
                 break;
@@ -1553,6 +1641,7 @@ impl Actor {
                             _ => None,
                         };
                         self.driver = Some(driver);
+                        self.last_jobs = None;
                         self.applied_choice = None;
                     }
                     Err(error) => {
@@ -1768,10 +1857,22 @@ impl Actor {
                     .unwrap_or(boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A),
                 boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A | boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_B
             );
-            let claude_limit = session.agent == "claude"
-                && (exhausted || (plan && boblm_tuning::is_claude_usage_limit(&text)));
-            self.provider_rejection |= exhausted || claude_limit;
-            if claude_limit {
+            let claude = session.agent == "claude";
+            let window = boblm_tuning::claude_limit_window(&text);
+            // A message naming a window is a usage limit whether or not the generic phrases match.
+            let usage_limit = claude
+                && plan
+                && (boblm_tuning::is_claude_usage_limit(&text)
+                    || window != boblm_tuning::ClaudeLimitWindow::Unknown);
+            self.provider_rejection |= exhausted || usage_limit;
+            // On a plan account every limit or billing error goes through the window: only the
+            // weekly allowance running out marks it. Only an API chat is marked on `exhausted`.
+            if (claude && !plan && exhausted)
+                || (claude
+                    && plan
+                    && (exhausted || usage_limit)
+                    && self.weekly_limit_reached(window).await?)
+            {
                 self.mark_claude_exhaustion().await?;
             }
             if boblm_tuning::is_api_tpm_rate_limit(&text) {
@@ -2128,8 +2229,11 @@ impl Actor {
         self.auto_task = None;
         self.outstanding_tools.clear();
         self.provider_rejection = false;
-        self.jobs = None;
+        if let Some(jobs) = self.jobs.take() {
+            self.last_jobs = Some(jobs);
+        }
         self.hold_pending().await?;
+        self.disconnect_hold = true;
         self.applied_choice = None;
         if let Some(mut driver) = self.driver.take()
             && let Err(error) = driver.shutdown().await
@@ -2264,6 +2368,57 @@ fn background_completion_notice(
         ));
     }
     content
+}
+
+/// Whether the newest activity event is a turn result at least `period` old. Late
+/// acknowledgments, a compaction start and a turn the agent started by itself (such as the wake
+/// from a finished background command) are activity, so they make a chat not quiet. A restart
+/// and an account move both wait for this (ADR 0040, ADR 0047).
+pub fn result_is_quiet_for(event: Option<&(String, i64)>, period: std::time::Duration) -> bool {
+    event.is_some_and(|(payload, created_at)| {
+        let result = serde_json::from_str::<serde_json::Value>(payload)
+            .is_ok_and(|event| event["type"] == "result");
+        let age = now().saturating_sub(*created_at);
+        result && age >= i64::try_from(period.as_millis()).unwrap_or(i64::MAX)
+    })
+}
+
+/// `result_is_quiet_for` with the standard `RUNNER_QUIET_PERIOD`.
+pub fn result_is_quiet(event: Option<&(String, i64)>) -> bool {
+    result_is_quiet_for(event, boblm_tuning::RUNNER_QUIET_PERIOD)
+}
+
+/// Whether the newest activity is a Claude usage-limit error that is not a five-hour limit.
+fn ends_in_limit_error(activity: Option<&(String, i64)>) -> bool {
+    let Some((payload, _)) = activity else {
+        return false;
+    };
+    let Ok(event) = serde_json::from_str::<serde_json::Value>(payload) else {
+        return false;
+    };
+    let Some(text) = event["message"]["content"][0]["text"].as_str() else {
+        return false;
+    };
+    let window = boblm_tuning::claude_limit_window(text);
+    event["type"] == "assistant"
+        && text.starts_with("Claude reported an error:")
+        && (boblm_tuning::is_claude_usage_limit(text)
+            || window != boblm_tuning::ClaudeLimitWindow::Unknown)
+        && window != boblm_tuning::ClaudeLimitWindow::FiveHour
+}
+
+/// The quiet test for moving a chat between Claude accounts, shared by the runner's automatic
+/// switch and the owner's manual move. A chat that has never run a turn has no activity and no
+/// conversation to protect, so it is quiet.
+pub fn quiet_for_move(
+    activity: Option<&(String, i64)>,
+    has_conversation: bool,
+    period: std::time::Duration,
+) -> bool {
+    match activity {
+        None => !has_conversation,
+        event => result_is_quiet_for(event, period),
+    }
 }
 
 fn now() -> i64 {

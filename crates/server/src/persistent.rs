@@ -426,7 +426,7 @@ async fn wait_for_quiet(
                 ))
             })
             .await??;
-            let silence = result_is_quiet(event.as_ref());
+            let silence = boblm_runner::result_is_quiet(event.as_ref());
             Ok::<_, Box<dyn std::error::Error>>(
                 silence
                     && !status.turn_active
@@ -458,17 +458,4 @@ async fn wait_for_quiet(
         )
         .await;
     }
-}
-
-/// Whether the newest activity event is a turn result at least `RUNNER_QUIET_PERIOD` old.
-/// Late acknowledgments and compaction starts are activity, so they make a chat not quiet.
-pub(crate) fn result_is_quiet(event: Option<&(String, i64)>) -> bool {
-    event.is_some_and(|(payload, created_at)| {
-        let result = serde_json::from_str::<serde_json::Value>(payload)
-            .is_ok_and(|event| event["type"] == "result");
-        let age = chrono::Utc::now()
-            .timestamp_millis()
-            .saturating_sub(*created_at);
-        result && age >= boblm_tuning::RUNNER_QUIET_PERIOD.as_millis() as i64
-    })
 }

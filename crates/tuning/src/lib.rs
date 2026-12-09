@@ -118,6 +118,9 @@ pub const CLAUDE_EXTRA_ARGS: &[&str] = &["--prompt-suggestions", "true"];
 pub const CLAUDE_HOOK_BACKGROUND_BASH: &str = "hook-background-bash";
 /// Model passed at launch; the stored session choice is applied before the first turn.
 pub const CLAUDE_LAUNCH_MODEL: &str = "sonnet";
+/// How long after a usage-limit failure that did not name its window a chat that then moves
+/// accounts is still told to continue. Older cut-offs are stale and start no turn (ADR 0047).
+pub const CLAUDE_LIMIT_NOTE_WINDOW: Duration = Duration::from_secs(60 * 60);
 /// Context percent at or above which `bin/move-chat-account` compacts a chat before moving it,
 /// because the first turn on the new account pays for the whole context again (ADR 0047).
 /// The script mirrors this value; a server test keeps the two equal.

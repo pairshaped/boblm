@@ -156,3 +156,85 @@ pub fn move_guard(conn: &Connection, params: MoveGuardParams<'_>) -> Result<Vec<
     })?;
     rows.collect()
 }
+
+#[derive(Debug)]
+pub struct LastProviderErrorParams<'a> {
+    pub session: &'a str,
+}
+
+const LAST_PROVIDER_ERROR_SQL: &str = r"SELECT seq, created_at, json_extract(payload, '$.message.content[0].text') AS text
+FROM events
+WHERE session = ?1 AND kind = 'agent_event'
+ AND json_extract(payload, '$.type') = 'assistant'
+ AND json_extract(payload, '$.message.content[0].text') LIKE 'Claude reported an error:%'
+ AND seq > COALESCE((SELECT MAX(seq) FROM events WHERE session = ?1 AND kind = 'agent_event'
+   AND json_extract(payload, '$.type') = 'system'
+   AND json_extract(payload, '$.subtype') = 'claude_account_changed'), 0)
+ORDER BY seq DESC LIMIT 1";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct LastProviderErrorRow {
+    pub seq: i64,
+    pub created_at: i64,
+    pub text: Option<rusqlite::types::Value>,
+}
+
+pub fn last_provider_error(
+    conn: &Connection,
+    params: LastProviderErrorParams<'_>,
+) -> Result<Vec<LastProviderErrorRow>> {
+    let mut stmt = conn.prepare_cached(LAST_PROVIDER_ERROR_SQL)?;
+    let rows = stmt.query_map(params![params.session], |row| {
+        Ok(LastProviderErrorRow {
+            seq: row.get(0)?,
+            created_at: row.get(1)?,
+            text: row.get(2)?,
+        })
+    })?;
+    rows.collect()
+}
+
+#[derive(Debug)]
+pub struct SuccessAfterParams<'a> {
+    pub session: &'a str,
+    pub seq: i64,
+}
+
+const SUCCESS_AFTER_SQL: &str = r"SELECT seq FROM events
+WHERE session = ?1 AND seq > ?2 AND kind = 'agent_event'
+ AND json_extract(payload, '$.type') = 'result'
+ AND json_extract(payload, '$.is_error') IS NOT 1
+ AND COALESCE(json_extract(payload, '$.subtype'), '') != 'context_overflow'
+LIMIT 1";
+
+pub fn success_after(conn: &Connection, params: SuccessAfterParams<'_>) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(SUCCESS_AFTER_SQL)?;
+    let rows = stmt.query_map(params![params.session, params.seq], |row| row.get(0))?;
+    rows.collect()
+}
+
+#[derive(Debug)]
+pub struct JobsAtLastResultParams<'a> {
+    pub session: &'a str,
+}
+
+const JOBS_AT_LAST_RESULT_SQL: &str = r"SELECT json_array_length(b.payload, '$.snapshot.tasks') AS tasks
+FROM events b
+WHERE b.session = ?1 AND b.kind = 'agent_event'
+ AND json_extract(b.payload, '$.type') = 'background_jobs'
+ AND json_extract(b.payload, '$.snapshot.available') = 1
+ AND b.seq < (SELECT MAX(r.seq) FROM events r WHERE r.session = ?1 AND r.kind = 'agent_event'
+   AND json_extract(r.payload, '$.type') = 'result')
+ AND b.seq > COALESCE((SELECT MAX(seq) FROM events WHERE session = ?1 AND kind = 'agent_event'
+   AND json_extract(payload, '$.type') = 'system'
+   AND json_extract(payload, '$.subtype') = 'claude_account_changed'), 0)
+ORDER BY b.seq DESC LIMIT 1";
+
+pub fn jobs_at_last_result(
+    conn: &Connection,
+    params: JobsAtLastResultParams<'_>,
+) -> Result<Vec<Option<rusqlite::types::Value>>> {
+    let mut stmt = conn.prepare_cached(JOBS_AT_LAST_RESULT_SQL)?;
+    let rows = stmt.query_map(params![params.session], |row| row.get(0))?;
+    rows.collect()
+}

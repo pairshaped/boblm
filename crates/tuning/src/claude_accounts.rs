@@ -9,7 +9,18 @@ pub struct PlanAccount {
     pub exhausted_until: Option<i64>,
 }
 
+/// Whether a weekly reading means the allowance has run out: 100% used, in a window that has
+/// not reset. The single definition behind `PlanAccount::run_out` and the runner's reading of
+/// an unnamed usage-limit failure.
+pub fn weekly_reading_exhausted(used_percent: f64, resets_at: Option<i64>, now: i64) -> bool {
+    used_percent.is_finite()
+        && used_percent >= 100.0
+        && !resets_at.is_some_and(|reset| reset <= now)
+}
+
 impl PlanAccount {
+    /// Whether new chats may be routed here: more than the cutoff left. Running chats do not use
+    /// this; see `run_out`.
     pub fn available(&self, now: i64) -> bool {
         !self.exhausted_until.is_some_and(|until| until > now)
             && (self.resets_at.is_some_and(|reset| reset <= now)
@@ -17,6 +28,40 @@ impl PlanAccount {
                     used.is_finite() && used < 100.0 - CLAUDE_ACCOUNT_CUTOFF_PERCENT
                 }))
     }
+
+    /// True once the account has actually run out: a usage-limit mark that has not expired, or
+    /// a weekly reading of 100% whose window has not reset. The routing cutoff plays no part,
+    /// so a running chat uses the last of the allowance before it switches (ADR 0047).
+    pub fn run_out(&self, now: i64) -> bool {
+        self.exhausted_until.is_some_and(|until| until > now)
+            || self
+                .used_percent
+                .is_some_and(|used| weekly_reading_exhausted(used, self.resets_at, now))
+    }
+}
+
+/// Where a running chat on `source` moves, if anywhere: nowhere while `source` has not run
+/// out, else the account that has not run out and is not in `excluded` whose weekly reset
+/// comes first. A destination inside the routing cutoff still counts, because the chat would
+/// otherwise sit on an account that cannot run a turn. Every switch decision goes through here.
+pub fn switch_target<'a>(
+    accounts: &'a [PlanAccount],
+    source: &str,
+    excluded: &[&str],
+    now: i64,
+) -> Option<&'a PlanAccount> {
+    if !accounts
+        .iter()
+        .any(|account| account.key == source && account.run_out(now))
+    {
+        return None;
+    }
+    accounts
+        .iter()
+        .filter(|account| {
+            account.key != source && !excluded.contains(&account.key) && !account.run_out(now)
+        })
+        .min_by_key(|account| account.resets_at.unwrap_or(i64::MAX))
 }
 
 /// Drain the account whose weekly reset is first. Stable ties keep configuration order.
@@ -66,6 +111,51 @@ mod tests {
         assert!(choose(&accounts, 200).is_none());
         accounts[0].used_percent = None;
         assert_eq!(choose(&accounts[..1], 250).unwrap().key, "a");
+    }
+    #[test]
+    fn a_running_chat_switches_only_when_the_account_has_run_out() {
+        let account = |used: Option<f64>, reset: Option<i64>, mark: Option<i64>| PlanAccount {
+            key: "a",
+            used_percent: used,
+            resets_at: reset,
+            exhausted_until: mark,
+        };
+        // The routing cutoff leaves new chats off at 98%, but a running chat is not out yet.
+        for used in [98.0, 99.0, 99.99] {
+            let at_cutoff = account(Some(used), Some(500), None);
+            assert!(!at_cutoff.available(100));
+            assert!(!at_cutoff.run_out(100), "{used}");
+        }
+        assert!(account(Some(100.0), Some(500), None).run_out(100));
+        assert!(account(Some(100.0), None, None).run_out(100));
+        // A reading whose window already reset, and an expired mark, no longer count.
+        assert!(!account(Some(100.0), Some(100), None).run_out(100));
+        assert!(account(None, None, Some(101)).run_out(100));
+        assert!(!account(Some(10.0), Some(500), Some(100)).run_out(100));
+        assert!(!account(None, None, None).run_out(100));
+    }
+    #[test]
+    fn a_switch_may_land_on_an_account_inside_the_routing_cutoff() {
+        let accounts = vec![
+            PlanAccount {
+                key: "a",
+                used_percent: Some(100.0),
+                resets_at: Some(200),
+                exhausted_until: None,
+            },
+            PlanAccount {
+                key: "b",
+                used_percent: Some(99.0),
+                resets_at: Some(300),
+                exhausted_until: None,
+            },
+        ];
+        assert!(choose(&accounts, 100).is_none());
+        assert_eq!(switch_target(&accounts, "a", &[], 100).unwrap().key, "b");
+        assert!(switch_target(&accounts[..1], "a", &[], 100).is_none());
+        // A chat's own exclusions, and a source that has not run out, move nothing.
+        assert!(switch_target(&accounts, "a", &["b"], 100).is_none());
+        assert!(switch_target(&accounts, "b", &[], 100).is_none());
     }
     #[test]
     fn claude_owner_creation_keeps_the_single_account_and_falls_back_when_all_are_full() {

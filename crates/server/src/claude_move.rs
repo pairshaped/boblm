@@ -217,10 +217,11 @@ impl App {
                 reasons.join("; ")
             )));
         }
-        let quiet = match &activity {
-            None => session.agent_session_id.is_none(),
-            event => crate::persistent::result_is_quiet(event.as_ref()),
-        };
+        let quiet = boblm_runner::quiet_for_move(
+            activity.as_ref(),
+            session.agent_session_id.is_some(),
+            boblm_tuning::RUNNER_QUIET_PERIOD,
+        );
         if !quiet {
             // Nothing is running, but a late acknowledgment could still arrive. This one
             // clears by itself, so callers can retry it without waiting for work to end.

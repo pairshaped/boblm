@@ -98,9 +98,14 @@ Add `CLAUDE_ACCOUNT_KEY_PLAN_B` to `CLAUDE_PLAN_ACCOUNTS` in
 `crates/tuning/src/lib.rs`. Rebuild and restart the web server, then safely
 replace existing runners using the command above. Keep A in the list.
 BobLM chooses accounts automatically and drains the account whose weekly reset
-comes first. At 2% left, idle chats can hand off. A chat with a running background
-job waits until that job ends. You can still create an owner chat when every
-account is past the cutoff; BobLM uses the account whose reset comes first.
+comes first. A running chat stays on its account until that account has run out:
+a weekly usage-limit failure, or a weekly reading of 100%. Then it moves to the
+other account once it is idle, and a turn the limit cut off resumes with a note
+telling it to continue. The 5-hour window never moves a chat, and neither does
+the 2% cutoff, which only decides where new chats and role spawns go. A chat with
+a running background job waits until that job ends. You can still create an owner
+chat when every account is past the cutoff; BobLM uses the account whose reset
+comes first.
 With A alone, owner chats and explicit-model peers keep using A at any usage.
 Role spawns continue to enforce their allowance cutoff.
 
