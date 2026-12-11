@@ -106,6 +106,7 @@ pub enum StepId {
     /// Exists only to read old receipts and stored sessions. Routing never produces it.
     ReviewerCodexPlan,
     ReviewerClaudeApi,
+    ReviewerClaudePlan,
     /// Exists only to read old receipts and stored sessions. Routing never produces it.
     ReviewerDeepSeek,
     PlannerClaude,
@@ -119,6 +120,7 @@ impl StepId {
             "implementer-codex-credits" => Some(Self::ImplementerCodexCredits),
             "implementer-deepseek" => Some(Self::ImplementerDeepSeek),
             "reviewer-claude-api" => Some(Self::ReviewerClaudeApi),
+            "reviewer-claude-plan" => Some(Self::ReviewerClaudePlan),
             "reviewer-openai-api" => Some(Self::ReviewerOpenAiApi),
             "reviewer-codex-plan" => Some(Self::ReviewerCodexPlan),
             "reviewer-deepseek" => Some(Self::ReviewerDeepSeek),
@@ -133,7 +135,9 @@ impl StepId {
             | Self::ImplementerCodexCredits
             | Self::ReviewerCodexPlan => AccountKind::CodexPlan,
             Self::ReviewerClaudeApi => AccountKind::ClaudeApi,
-            Self::ImplementerClaude | Self::PlannerClaude => AccountKind::ClaudePlan,
+            Self::ImplementerClaude | Self::PlannerClaude | Self::ReviewerClaudePlan => {
+                AccountKind::ClaudePlan
+            }
             Self::ImplementerDeepSeek | Self::ReviewerDeepSeek => AccountKind::DeepSeek,
             Self::ReviewerOpenAiApi => AccountKind::OpenAiApi,
         }
@@ -146,6 +150,7 @@ impl StepId {
             Self::ImplementerCodexCredits => "implementer-codex-credits",
             Self::ImplementerDeepSeek => "implementer-deepseek",
             Self::ReviewerClaudeApi => "reviewer-claude-api",
+            Self::ReviewerClaudePlan => "reviewer-claude-plan",
             Self::ReviewerOpenAiApi => "reviewer-openai-api",
             Self::ReviewerCodexPlan => "reviewer-codex-plan",
             Self::ReviewerDeepSeek => "reviewer-deepseek",
@@ -156,7 +161,7 @@ impl StepId {
     pub fn label(self) -> &'static str {
         match self {
             Self::ImplementerCodexPlan | Self::ReviewerCodexPlan => "Codex plan allowance",
-            Self::ImplementerClaude => "Claude plan allowance",
+            Self::ImplementerClaude | Self::ReviewerClaudePlan => "Claude plan allowance",
             Self::ImplementerCodexCredits => "Codex plan credits",
             Self::ImplementerDeepSeek => "DeepSeek fallback",
             Self::ReviewerClaudeApi => "Claude API credit",
@@ -174,6 +179,7 @@ impl StepId {
                 | Self::ImplementerClaude
                 | Self::ReviewerOpenAiApi
                 | Self::ReviewerClaudeApi
+                | Self::ReviewerClaudePlan
                 | Self::PlannerClaude
         )
     }
@@ -206,7 +212,7 @@ pub const IMPLEMENTER_STEPS: &[RoleStep] = &[
     },
 ];
 
-/// Ordered reviewer models and accounts. No reviewer fallback exists after API money is spent.
+/// Ordered reviewer models and accounts. Haiku on a Claude plan is the last fallback.
 pub const REVIEWER_STEPS: &[RoleStep] = &[
     RoleStep {
         id: StepId::ReviewerOpenAiApi,
@@ -221,6 +227,13 @@ pub const REVIEWER_STEPS: &[RoleStep] = &[
         simple_effort: ROLE_REVIEWER_HAIKU_EFFORT,
         hard_effort: ROLE_REVIEWER_HAIKU_EFFORT,
         account: AccountKind::ClaudeApi,
+    },
+    RoleStep {
+        id: StepId::ReviewerClaudePlan,
+        model: MODEL_HAIKU,
+        simple_effort: ROLE_REVIEWER_HAIKU_EFFORT,
+        hard_effort: ROLE_REVIEWER_HAIKU_EFFORT,
+        account: AccountKind::ClaudePlan,
     },
 ];
 
@@ -845,8 +858,14 @@ fn resolve_core(
             .find(|reading| reading.account == step.account);
         let reason = match step.id {
             StepId::ImplementerCodexPlan | StepId::ImplementerClaude | StepId::PlannerClaude => {
-                weekly_plan_reason(step.account, reading, now)
+                weekly_plan_reason(step.account, reading, now, None)
             }
+            StepId::ReviewerClaudePlan => weekly_plan_reason(
+                step.account,
+                reading,
+                now,
+                Some(ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT),
+            ),
             // Kept only to read old receipts; no role chain contains them.
             StepId::ImplementerCodexCredits
             | StepId::ReviewerCodexPlan
@@ -951,6 +970,7 @@ fn weekly_plan_reason(
     account: AccountKind,
     reading: Option<&AccountReading>,
     now: i64,
+    reviewer_ceiling: Option<f64>,
 ) -> Result<String, String> {
     let label = account.label();
     let Some(reading) = reading else {
@@ -969,6 +989,7 @@ fn weekly_plan_reason(
     } else {
         100.0
     };
+    let limit = reviewer_ceiling.map_or(limit, |ceiling| limit.min(ceiling));
     match reading.weekly_used_percent {
         None => Ok(format!(
             "The {label} has no weekly reading, which counts as available."
@@ -976,6 +997,10 @@ fn weekly_plan_reason(
         Some(used) if used < limit => {
             Ok(format!("The {label} weekly allowance is {used:.1}% used."))
         }
+        Some(used) if used < 100.0 && reviewer_ceiling.is_some_and(|c| used >= c) => Err(format!(
+            "The {label} weekly allowance is {used:.1}% used, at or past the {}% a plan reviewer may use, so other Claude work keeps the rest.",
+            reviewer_ceiling.unwrap_or_default()
+        )),
         Some(used) if used < 100.0 => Err(format!(
             "The {label} weekly allowance is {used:.1}% used, past the {CLAUDE_ACCOUNT_CUTOFF_PERCENT}% kept for chats already running on it."
         )),
@@ -1241,7 +1266,11 @@ mod tests {
             ),
             (
                 Role::Reviewer,
-                vec![StepId::ReviewerOpenAiApi, StepId::ReviewerClaudeApi],
+                vec![
+                    StepId::ReviewerOpenAiApi,
+                    StepId::ReviewerClaudeApi,
+                    StepId::ReviewerClaudePlan,
+                ],
             ),
         ] {
             assert_eq!(
@@ -1559,9 +1588,14 @@ mod tests {
     }
 
     #[test]
-    fn reviewers_never_route_to_a_plan_or_deepseek_under_any_readings() {
+    fn reviewers_use_a_claude_plan_only_as_the_last_haiku_step() {
         let now = 1000;
         let api = [StepId::ReviewerOpenAiApi, StepId::ReviewerClaudeApi];
+        let all = [
+            StepId::ReviewerOpenAiApi,
+            StepId::ReviewerClaudeApi,
+            StepId::ReviewerClaudePlan,
+        ];
         let marks: Vec<_> = api
             .iter()
             .map(|&step| ExhaustedStep {
@@ -1569,7 +1603,14 @@ mod tests {
                 until: now + 100,
             })
             .collect();
-        for used in [None, Some(0.0), Some(100.0)] {
+        for (used, plan_ok) in [
+            (None, true),
+            (Some(0.0), true),
+            (Some(79.9), true),
+            (Some(80.0), false),
+            (Some(99.0), false),
+            (Some(100.0), false),
+        ] {
             let readings = [
                 reading(AccountKind::CodexPlan, used, Some(now + 100)),
                 reading(AccountKind::ClaudePlan, used, Some(now + 100)),
@@ -1588,15 +1629,25 @@ mod tests {
                     );
                     match outcome {
                         RouteOutcome::Chosen(route) => {
-                            assert!(api.contains(&route.step));
                             assert_ne!(route.account, AccountKind::CodexPlan);
-                            assert_ne!(route.account, AccountKind::ClaudePlan);
                             assert_ne!(route.account, AccountKind::DeepSeek);
+                            if route.account == AccountKind::ClaudePlan {
+                                assert_eq!(route.step, StepId::ReviewerClaudePlan);
+                                assert_eq!(n, api.len());
+                                assert!(plan_ok);
+                                assert_eq!(route.model, MODEL_HAIKU);
+                                assert_eq!(route.effort, ROLE_REVIEWER_HAIKU_EFFORT);
+                            }
                             assert!(!route.reason.contains("Codex plan"));
                         }
                         RouteOutcome::Exhausted(rejections) => {
                             assert_eq!(n, api.len());
-                            assert_eq!(rejections.iter().map(|r| r.step).collect::<Vec<_>>(), api);
+                            assert!(!plan_ok);
+                            assert_eq!(rejections.iter().map(|r| r.step).collect::<Vec<_>>(), all);
+                            let last = &rejections[2].reason;
+                            if used.is_some_and(|used| used < 100.0) {
+                                assert!(last.contains("80% a plan reviewer may use"), "{last}");
+                            }
                         }
                     }
                 }
@@ -1606,11 +1657,126 @@ mod tests {
             step.id != StepId::ReviewerCodexPlan && step.id != StepId::ReviewerDeepSeek
         }));
         assert_eq!(
+            REVIEWER_STEPS.last().map(|step| step.id),
+            Some(StepId::ReviewerClaudePlan)
+        );
+        assert_eq!(
+            StepId::parse("reviewer-claude-plan"),
+            Some(StepId::ReviewerClaudePlan)
+        );
+        assert_eq!(
             StepId::parse("reviewer-codex-plan"),
             Some(StepId::ReviewerCodexPlan)
         );
-        assert_eq!(StepId::ReviewerCodexPlan.as_str(), "reviewer-codex-plan");
         assert!(!StepId::ReviewerCodexPlan.configured());
+    }
+
+    #[test]
+    fn the_80_percent_ceiling_skips_a_plan_for_reviewers_but_not_implementers() {
+        let now = 1000;
+        let readings = [reading(
+            AccountKind::ClaudePlan,
+            Some(85.0),
+            Some(now + 100),
+        )];
+        let marks = [
+            ExhaustedStep {
+                step: StepId::ReviewerOpenAiApi,
+                until: now + 100,
+            },
+            ExhaustedStep {
+                step: StepId::ReviewerClaudeApi,
+                until: now + 100,
+            },
+        ];
+        assert!(matches!(
+            resolve_with(
+                Role::Reviewer,
+                Difficulty::Simple,
+                &readings,
+                &marks,
+                ApiHeadroom::default(),
+                now,
+                (StepId::configured, true, true),
+            ),
+            RouteOutcome::Exhausted(_)
+        ));
+        let RouteOutcome::Chosen(route) = resolve_with(
+            Role::Implementer,
+            Difficulty::Simple,
+            &readings,
+            &[ExhaustedStep {
+                step: StepId::ImplementerCodexPlan,
+                until: now + 100,
+            }],
+            ApiHeadroom::default(),
+            now,
+            (StepId::configured, true, true),
+        ) else {
+            panic!()
+        };
+        assert_eq!(route.step, StepId::ImplementerClaude);
+    }
+
+    #[test]
+    fn plan_reviewer_prefers_the_api_and_respects_the_plan_cap_and_cutoff() {
+        let now = 1000;
+        let plan_marks = [
+            ExhaustedStep {
+                step: StepId::ReviewerOpenAiApi,
+                until: now + 100,
+            },
+            ExhaustedStep {
+                step: StepId::ReviewerClaudeApi,
+                until: now + 100,
+            },
+        ];
+        let mut counts = ProviderCounts {
+            enabled_plan: [true; 2],
+            enabled_api: [true; 2],
+            ..Default::default()
+        };
+        let RouteOutcome::Chosen(route) = resolve_with_groups(
+            Role::Reviewer,
+            Difficulty::Simple,
+            &[],
+            &plan_marks[..1],
+            ApiHeadroom::default(),
+            now,
+            counts,
+        ) else {
+            panic!()
+        };
+        assert_eq!(route.step, StepId::ReviewerClaudeApi);
+        let RouteOutcome::Chosen(route) = resolve_with_groups(
+            Role::Reviewer,
+            Difficulty::Simple,
+            &[],
+            &plan_marks,
+            ApiHeadroom::default(),
+            now,
+            counts,
+        ) else {
+            panic!()
+        };
+        assert_eq!(route.step, StepId::ReviewerClaudePlan);
+        // Plan reviewers count toward the normal plan cap like any other plan chat.
+        for group in [ProviderGroup::ClaudePlanA, ProviderGroup::ClaudePlanB] {
+            counts.open[group as usize] = group.cap();
+        }
+        let RouteOutcome::Exhausted(rejections) = resolve_with_groups(
+            Role::Reviewer,
+            Difficulty::Simple,
+            &[],
+            &plan_marks,
+            ApiHeadroom::default(),
+            now,
+            counts,
+        ) else {
+            panic!()
+        };
+        assert_eq!(rejections.len(), 3);
+        assert_eq!(rejections[2].step, StepId::ReviewerClaudePlan);
     }
 
     #[test]

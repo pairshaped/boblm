@@ -96,6 +96,11 @@ pub const CLAUDE_API_SOPS_KEY_A: &[&str] = &["ANTHROPIC_API_KEY_A"];
 pub const CLAUDE_API_SOPS_KEY_B: &[&str] = &["ANTHROPIC_API_KEY_B"];
 /// Claude Code executable the drivers launch (looked up on PATH).
 pub const CLAUDE_BINARY: &str = "claude";
+/// Token window Haiku reviewers compact against, set as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`
+/// (ADR 0051). Haiku 5.5 bills a prompt over 100,000 tokens at five times the rate, and large
+/// contexts also burn plan allowance. 100,000 is Claude Code's minimum; it compacts a little below the window (about
+/// 80,000). Only the `reviewer-claude-api` and `reviewer-claude-plan` steps get it.
+pub const CLAUDE_REVIEWER_AUTO_COMPACT_WINDOW_TOKENS: u32 = 100_000;
 /// Tools Claude may not use because they would wait on the owner (ADR 0010), comma separated.
 pub const CLAUDE_DISALLOWED_TOOLS: &str = "Agent,Task,AskUserQuestion,EnterPlanMode,ExitPlanMode";
 /// Efforts Claude Code accepts.
@@ -337,6 +342,10 @@ pub const ROLE_IMPLEMENTER_SIMPLE_EFFORT: &str = "medium";
 pub const ROLE_PLANNER_EFFORT: &str = "high";
 /// Effort for Haiku reviews on the Claude Platform API credit.
 pub const ROLE_REVIEWER_HAIKU_EFFORT: &str = "xhigh";
+/// Weekly used percent at or above which the Haiku plan reviewer step skips a Claude plan
+/// account, so reviewers stop well before the shared cutoff and leave allowance for
+/// implementers, planners and owner chats (ADR 0043).
+pub const ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT: f64 = 80.0;
 /// Effort for the Luna reviewer on the OpenAI API credit.
 pub const ROLE_REVIEWER_LUNA_EFFORT: &str = "xhigh";
 /// Whether role subagent tools are exposed. The cutover set this to true.

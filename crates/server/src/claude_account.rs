@@ -324,6 +324,23 @@ pub fn api_has_credit(
         .is_some_and(|reading| reading.balance.is_some_and(|balance| balance <= 0.0)))
 }
 
+/// Haiku reviewers on the Claude API or a Claude plan compact early (ADR 0051). No other
+/// launch gets the window, even when it runs Haiku.
+pub fn configure_reviewer_compaction(
+    command: &mut Command,
+    role: Option<&str>,
+    agent: &str,
+    model: &str,
+) {
+    command.env_remove("CLAUDE_CODE_AUTO_COMPACT_WINDOW");
+    if role == Some("reviewer") && agent == "claude" && model == boblm_tuning::MODEL_HAIKU {
+        command.env(
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+            boblm_tuning::CLAUDE_REVIEWER_AUTO_COMPACT_WINDOW_TOKENS.to_string(),
+        );
+    }
+}
+
 /// Only API children receive a key. Subscription children cannot inherit API authentication.
 pub fn configure(
     command: &mut Command,
@@ -467,6 +484,46 @@ fn copy_directory(source: &Path, target: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn only_haiku_reviewers_get_the_compaction_window() {
+        for (role, agent, model, expected) in [
+            (Some("reviewer"), "claude", boblm_tuning::MODEL_HAIKU, true),
+            (None, "claude", boblm_tuning::MODEL_HAIKU, false),
+            (
+                Some("implementer"),
+                "claude",
+                boblm_tuning::MODEL_SONNET,
+                false,
+            ),
+            (Some("planner"), "claude", boblm_tuning::MODEL_OPUS, false),
+            (
+                Some("reviewer"),
+                "claude",
+                boblm_tuning::MODEL_SONNET,
+                false,
+            ),
+            (
+                Some("reviewer"),
+                "codex",
+                boblm_tuning::MODEL_GPT_6_LUNA,
+                false,
+            ),
+        ] {
+            let mut command = Command::new("python3");
+            command.env("CLAUDE_CODE_AUTO_COMPACT_WINDOW", "inherited");
+            configure_reviewer_compaction(&mut command, role, agent, model);
+            command.arg("-c").arg(if expected {
+                "import os; assert os.environ['CLAUDE_CODE_AUTO_COMPACT_WINDOW']=='100000'"
+            } else {
+                "import os; assert 'CLAUDE_CODE_AUTO_COMPACT_WINDOW' not in os.environ"
+            });
+            assert!(
+                command.status().await.unwrap().success(),
+                "{role:?} {model}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn claude_api_key_and_config_home_reach_only_the_api_child() {

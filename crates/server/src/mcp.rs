@@ -1634,6 +1634,12 @@ impl boblm_runner::DriverFactory for AgentFactory {
             session.account_key.as_deref(),
             api_key,
         )?;
+        crate::claude_account::configure_reviewer_compaction(
+            &mut command,
+            session.role.as_deref(),
+            &session.agent,
+            &session.model,
+        );
         command.arg("--add-dir").arg(&self.uploads_dir);
         let driver = boblm_claude_driver::ClaudeSession::spawn_command_with_mcp(
             command,

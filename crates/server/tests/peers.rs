@@ -2168,10 +2168,7 @@ async fn concurrent_reviewer_spawns_reserve_the_last_haiku_slot_once() {
     )
     .await
     .unwrap();
-    app.set_claude_accounts_for_tests(
-        &[boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A],
-        &[boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A],
-    );
+    app.set_claude_accounts_for_tests(&[], &[boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A]);
     let router = app.router(Some(temp.path().into()));
     let args = |id: u64| {
         serde_json::json!({
@@ -2208,7 +2205,7 @@ async fn concurrent_reviewer_spawns_reserve_the_last_haiku_slot_once() {
         assert_eq!(receipt(id)["step"], "reviewer-claude-api");
         assert_eq!(receipt(id)["model"], boblm_tuning::MODEL_HAIKU);
     }
-    // Luna is parked, so the race for the last Haiku slot has no fallback: one wins and the
+    // Luna is parked and no plan account is enabled, so the race for the last Haiku slot has no fallback: one wins and the
     // other is refused with the reason.
     let (first, second) = tokio::join!(
         call(

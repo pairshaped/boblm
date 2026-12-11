@@ -66,9 +66,26 @@ pub fn switch_target<'a>(
 
 /// Drain the account whose weekly reset is first. Stable ties keep configuration order.
 pub fn choose(accounts: &[PlanAccount], now: i64) -> Option<&PlanAccount> {
+    choose_where(accounts, now, |_| true)
+}
+
+/// `choose` among accounts whose weekly use is below `max_percent` (or unknown, or past its
+/// reset). The Haiku plan reviewer step uses this with its own, lower ceiling.
+pub fn choose_below(accounts: &[PlanAccount], now: i64, max_percent: f64) -> Option<&PlanAccount> {
+    choose_where(accounts, now, |account| {
+        account.resets_at.is_some_and(|reset| reset <= now)
+            || account.used_percent.is_none_or(|used| used < max_percent)
+    })
+}
+
+fn choose_where(
+    accounts: &[PlanAccount],
+    now: i64,
+    allowed: impl Fn(&PlanAccount) -> bool,
+) -> Option<&PlanAccount> {
     accounts
         .iter()
-        .filter(|account| account.available(now))
+        .filter(|account| account.available(now) && allowed(account))
         .min_by_key(|account| account.resets_at.unwrap_or(i64::MAX))
 }
 
@@ -85,6 +102,23 @@ pub fn choose_for_owner(accounts: &[PlanAccount], now: i64) -> Option<&PlanAccou
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn choose_below_skips_accounts_at_the_ceiling_and_keeps_earliest_reset() {
+        let account = |key, used, reset| PlanAccount {
+            key,
+            used_percent: Some(used),
+            resets_at: Some(reset),
+            exhausted_until: None,
+        };
+        let accounts = [account("a", 85.0, 2000), account("b", 50.0, 3000)];
+        assert_eq!(choose(&accounts, 1000).unwrap().key, "a");
+        assert_eq!(choose_below(&accounts, 1000, 80.0).unwrap().key, "b");
+        let both = [account("a", 85.0, 2000), account("b", 80.0, 3000)];
+        assert!(choose_below(&both, 1000, 80.0).is_none());
+        let low = [account("a", 10.0, 3000), account("b", 20.0, 2000)];
+        assert_eq!(choose_below(&low, 1000, 80.0).unwrap().key, "b");
+    }
+
     #[test]
     fn claude_account_choice_drains_first_then_cutoff_and_reset() {
         let mut accounts = vec![

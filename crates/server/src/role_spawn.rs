@@ -160,6 +160,19 @@ pub fn resolve_route(
         .collect();
     let plan = boblm_tuning::claude_accounts::choose(&candidates, now_ms / 1000);
     counts.unavailable_plan = [plan.is_none(); 2];
+    // The Haiku plan reviewer step stops at its own lower ceiling; among the accounts under it,
+    // the shared earliest-reset rule still picks. Over the ceiling, the shared pick's reading
+    // lets the resolver refuse with a reason naming the ceiling.
+    let plan = if role == Role::Reviewer {
+        boblm_tuning::claude_accounts::choose_below(
+            &candidates,
+            now_ms / 1000,
+            boblm_tuning::ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT,
+        )
+        .or(plan)
+    } else {
+        plan
+    };
     readings.push(AccountReading {
         account: AccountKind::ClaudePlan,
         weekly_used_percent: plan

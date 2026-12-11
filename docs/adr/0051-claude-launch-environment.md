@@ -20,3 +20,13 @@ if they stop appearing after a CLI update, add `CLAUDE_CODE_ENABLE_PROMPT_SUGGES
 CLI updates are now a deliberate step: update the installed `claude`, then start new chats.
 Running chats keep the process they already have, and each launch reads the environment
 afresh, so a change here reaches a chat the next time its child starts.
+
+## Haiku reviewers compact early
+
+A Claude child that is a reviewer subagent (role `reviewer`, Haiku, on a Claude API account or
+a Claude plan account) also gets `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, set from
+`CLAUDE_REVIEWER_AUTO_COMPACT_WINDOW_TOKENS` (100,000, Claude Code's minimum). Claude Code
+compacts a little below the window, about 80,000 tokens. Haiku 5.5 bills prompts over
+100,000 tokens at five times the rate, and large contexts burn plan allowance too. The variable is set in
+`claude_account::configure_reviewer_compaction`, so plan chats, implementers, planners, owner
+chats and explicit-model peers never get it, even on Haiku, and any inherited value is removed.

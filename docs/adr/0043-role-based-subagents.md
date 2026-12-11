@@ -41,10 +41,22 @@ caps, disabled, not configured):
 
 1. Luna on the OpenAI API credit while API headroom is available, xhigh.
 2. Haiku on the Claude Platform API credit, xhigh, accounts A then B.
+3. Haiku on a Claude plan account, xhigh, as the last fallback.
 
-Reviewers never run on a plan, and no reviewer fallback exists after API money is
-spent. A reviewer spawn is refused when both steps are unavailable, with one reason
-per step (and the slot-freeing advice once when a cap caused any of them).
+The plan step picks its account the way the implementer Claude step does: enabled and
+available accounts only, earliest weekly reset first, the CLAUDE_ACCOUNT_CUTOFF_PERCENT (2%)
+cutoff, and the per-account open-chat cap (`MAX_OPEN_CLAUDE_PLAN_AGENTS`; plan reviewers
+count toward it like any other plan chat). It also skips any plan account whose weekly
+use is at or above `ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT` (80%), so reviewers stop
+well before the shared cutoff and leave allowance for implementers, planners and owner
+chats; among the remaining accounts the earliest reset still wins. Implementers keep the
+2% cutoff. Plan exhaustion marks work as for implementers. The refusal reason for this
+step names the 80% ceiling when it was the cause.
+
+Reviewers never run on the Codex plan. A reviewer spawn is refused when all three steps are
+unavailable, with one reason per step (and the slot-freeing advice once when a cap caused
+any of them). Haiku reviewers on either Claude account type launch with
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW` (ADR 0051).
 
 DeepSeek is in no automated route. Use `spawn_peer` with an explicit model for it.
 The step ids `implementer-codex-credits`, `implementer-deepseek`, `reviewer-codex-plan`
@@ -190,7 +202,7 @@ The caps are `OPENAI_API_MAX_ACTIVE_REVIEWERS` (4) for Luna API,
 plan account, and `MAX_OPEN_DSF_API_AGENTS` (5).
 Codex plan includes Sol 6.2 implementers. Reviewers are never routed there, though any open
 session already on the Codex plan still counts toward its cap.
-Claude plan includes Sonnet implementers and Opus planners, with independent caps
+Claude plan includes Sonnet implementers, Opus planners and Haiku reviewers, with independent caps
 for accounts A and B. Haiku API also has independent caps for accounts A and B.
 DSF API counts explicit-model DeepSeek chats. Full Claude accounts are removed before
 selection. Plan accounts retain reset-first ordering and the allowance cutoff;
