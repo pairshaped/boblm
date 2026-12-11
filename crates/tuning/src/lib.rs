@@ -340,14 +340,16 @@ pub const ROLE_IMPLEMENTER_HARD_EFFORT: &str = "high";
 pub const ROLE_IMPLEMENTER_SIMPLE_EFFORT: &str = "medium";
 /// Fixed effort for Opus planning and hard design questions.
 pub const ROLE_PLANNER_EFFORT: &str = "high";
+/// Effort for the DeepSeek reviewer fallback on DeepInfra (a Pi effort; see `PI_EFFORTS`).
+pub const ROLE_REVIEWER_DEEPSEEK_EFFORT: &str = "high";
 /// Effort for Haiku reviews on the Claude Platform API credit.
 pub const ROLE_REVIEWER_HAIKU_EFFORT: &str = "xhigh";
-/// Weekly used percent at or above which the Haiku plan reviewer step skips a Claude plan
-/// account, so reviewers stop well before the shared cutoff and leave allowance for
-/// implementers, planners and owner chats (ADR 0043).
-pub const ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT: f64 = 80.0;
-/// Effort for the Luna reviewer on the OpenAI API credit.
+/// Effort for the Luna reviewer steps (OpenAI API credit and Codex plan).
 pub const ROLE_REVIEWER_LUNA_EFFORT: &str = "xhigh";
+/// Weekly used percent at or above which a plan reviewer step (Luna on the Codex plan, Haiku on
+/// a Claude plan) skips a plan account. Reviewers stop well before the shared cutoff and leave
+/// allowance for implementers, planners and owner chats (ADR 0043).
+pub const ROLE_REVIEWER_PLAN_MAX_WEEKLY_PERCENT: f64 = 80.0;
 /// Whether role subagent tools are exposed. The cutover set this to true.
 pub const ROLE_SUBAGENTS_ENABLED: bool = true;
 /// Classify the current provider billing group from the stored session choice.

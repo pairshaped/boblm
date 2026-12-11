@@ -41,27 +41,36 @@ caps, disabled, not configured):
 
 1. Luna on the OpenAI API credit while API headroom is available, xhigh.
 2. Haiku on the Claude Platform API credit, xhigh, accounts A then B.
-3. Haiku on a Claude plan account, xhigh, as the last fallback.
+3. Luna on the Codex plan, xhigh, only while `CODEX_PLAN_ROUTING_ENABLED` is on and Luna is
+   not parked.
+4. Haiku on a Claude plan account, xhigh.
+5. DeepSeek V4.1 Flash on DeepInfra through Pi, high (`ROLE_REVIEWER_DEEPSEEK_EFFORT`).
 
-The plan step picks its account the way the implementer Claude step does: enabled and
-available accounts only, earliest weekly reset first, the CLAUDE_ACCOUNT_CUTOFF_PERCENT (2%)
-cutoff, and the per-account open-chat cap (`MAX_OPEN_CLAUDE_PLAN_AGENTS`; plan reviewers
-count toward it like any other plan chat). It also skips any plan account whose weekly
-use is at or above `ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT` (80%), so reviewers stop
-well before the shared cutoff and leave allowance for implementers, planners and owner
-chats; among the remaining accounts the earliest reset still wins. Implementers keep the
-2% cutoff. Plan exhaustion marks work as for implementers. The refusal reason for this
-step names the 80% ceiling when it was the cause.
+The two plan steps (3 and 4) pick their account the way the implementer steps do: enabled
+and available accounts only, earliest weekly reset first, the CLAUDE_ACCOUNT_CUTOFF_PERCENT
+(2%) cutoff for Claude, and the per-account open-chat cap (`MAX_OPEN_CODEX_PLAN_AGENTS`,
+`MAX_OPEN_CLAUDE_PLAN_AGENTS`; plan reviewers count toward them like any other plan chat).
+They also skip any plan account whose weekly use is at or above
+`ROLE_REVIEWER_PLAN_MAX_WEEKLY_PERCENT` (80%), so reviewers stop well before the shared
+cutoff and leave allowance for implementers, planners and owner chats; among the remaining
+accounts the earliest reset still wins. Implementers keep the 2% cutoff. Plan exhaustion
+marks work as for implementers. The refusal reason for a plan step names the 80% ceiling
+when it was the cause, and names the flag when the Codex plan step is disabled.
 
-Reviewers never run on the Codex plan. A reviewer spawn is refused when all three steps are
-unavailable, with one reason per step (and the slot-freeing advice once when a cap caused
-any of them). Haiku reviewers on either Claude account type launch with
-`CLAUDE_CODE_AUTO_COMPACT_WINDOW` (ADR 0051).
+The DeepSeek step has no allowance window. It is skipped only when the DSF API group is
+full (`MAX_OPEN_DSF_API_AGENTS`, plus the per-provider reviewer cap) or marked exhausted. A
+DeepInfra quota or billing rejection marks the step until `ROLE_EXHAUSTION_RETRY` (one hour)
+passes. A DeepSeek reviewer is a Pi session with no account key; it gets the same working
+directory, BobLM MCP tools and appended system prompt as any Pi chat.
 
-DeepSeek is in no automated route. Use `spawn_peer` with an explicit model for it.
-The step ids `implementer-codex-credits`, `implementer-deepseek`, `reviewer-codex-plan`
-and `reviewer-deepseek` still parse so stored sessions and receipts stay readable;
-routing never produces them.
+A reviewer spawn is refused when all five steps are unavailable, with one reason per step
+(and the slot-freeing advice once when a cap caused any of them). Haiku reviewers on either
+Claude account type launch with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (ADR 0051). Luna and
+DeepSeek reviewers do not.
+
+Implementers never route to Luna or DeepSeek; use `spawn_peer` with an explicit model for
+that. The step ids `implementer-codex-credits` and `implementer-deepseek` still parse so
+stored sessions and receipts stay readable; routing never produces them.
 
 Every Claude plan step chooses independently among enabled accounts, draining
 the one whose weekly reset comes first until it has
@@ -200,11 +209,11 @@ The caps are `OPENAI_API_MAX_ACTIVE_REVIEWERS` (4) for Luna API,
 `MAX_OPEN_HAIKU_API_AGENTS` (3) per Claude API account,
 `MAX_OPEN_CODEX_PLAN_AGENTS` (10), `MAX_OPEN_CLAUDE_PLAN_AGENTS` (16) per Claude
 plan account, and `MAX_OPEN_DSF_API_AGENTS` (5).
-Codex plan includes Sol 6.2 implementers. Reviewers are never routed there, though any open
-session already on the Codex plan still counts toward its cap.
+Codex plan includes Sol 6.2 implementers and Luna reviewers; every open session on it counts
+toward its cap.
 Claude plan includes Sonnet implementers, Opus planners and Haiku reviewers, with independent caps
 for accounts A and B. Haiku API also has independent caps for accounts A and B.
-DSF API counts explicit-model DeepSeek chats. Full Claude accounts are removed before
+DSF API counts explicit-model DeepSeek chats and routed reviewers. Full Claude accounts are removed before
 selection. Plan accounts retain reset-first ordering and the allowance cutoff;
 API accounts retain configuration order and individual credit exhaustion checks.
 A Claude step falls through only when every enabled account is unavailable, with

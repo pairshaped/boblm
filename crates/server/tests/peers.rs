@@ -2205,8 +2205,8 @@ async fn concurrent_reviewer_spawns_reserve_the_last_haiku_slot_once() {
         assert_eq!(receipt(id)["step"], "reviewer-claude-api");
         assert_eq!(receipt(id)["model"], boblm_tuning::MODEL_HAIKU);
     }
-    // Luna is parked and no plan account is enabled, so the race for the last Haiku slot has no fallback: one wins and the
-    // other is refused with the reason.
+    // Luna is parked and no plan account is enabled, so the race for the last Haiku slot has
+    // one winner; the loser falls through to DeepSeek instead of being refused.
     let (first, second) = tokio::join!(
         call(
             &router,
@@ -2223,25 +2223,16 @@ async fn concurrent_reviewer_spawns_reserve_the_last_haiku_slot_once() {
             args(cap + 1)
         )
     );
-    let results = [&first, &second];
-    assert_eq!(
-        results
-            .iter()
-            .filter(|reply| reply["result"]["isError"] == false)
-            .count(),
-        1,
-        "{first} {second}"
-    );
-    let refused = results
-        .iter()
-        .find(|reply| reply["result"]["isError"] == true)
-        .unwrap();
-    let text = refused["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("Haiku API account A"), "{text}");
-    assert!(
-        text.contains("disabled by OPENAI_API_ROUTING_ENABLED"),
-        "{text}"
-    );
+    for reply in [&first, &second] {
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+    }
+    let mut steps = [
+        receipt(cap)["step"].clone(),
+        receipt(cap + 1)["step"].clone(),
+    ]
+    .map(|step| step.as_str().unwrap().to_owned());
+    steps.sort();
+    assert_eq!(steps, ["reviewer-claude-api", "reviewer-deepseek"]);
     let repeated = tool_value(
         &call(
             &router,

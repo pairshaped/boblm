@@ -167,7 +167,7 @@ pub fn resolve_route(
         boblm_tuning::claude_accounts::choose_below(
             &candidates,
             now_ms / 1000,
-            boblm_tuning::ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT,
+            boblm_tuning::ROLE_REVIEWER_PLAN_MAX_WEEKLY_PERCENT,
         )
         .or(plan)
     } else {

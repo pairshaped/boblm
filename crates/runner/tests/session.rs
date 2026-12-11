@@ -3059,8 +3059,8 @@ fn provider_error(text: &str) -> Event {
 }
 
 #[tokio::test]
-async fn pi_quota_rejection_marks_the_deepseek_step_until_the_retry_interval() {
-    let mut h = Harness::new_role("pi", None, "implementer-deepseek");
+async fn pi_quota_rejection_marks_the_deepseek_reviewer_step_until_the_retry_interval() {
+    let mut h = Harness::new_role("pi", None, "reviewer-deepseek");
     let runner = h.start().await;
     runner.handle().resume().await.unwrap();
     let work = h.input().await;
@@ -3079,7 +3079,7 @@ async fn pi_quota_rejection_marks_the_deepseek_step_until_the_retry_interval() {
         .unwrap();
     let marks = role_marks(&h.store).await;
     assert_eq!(marks.len(), 1);
-    assert_eq!(marks[0].step, boblm_tuning::StepId::ImplementerDeepSeek);
+    assert_eq!(marks[0].step, boblm_tuning::StepId::ReviewerDeepSeek);
     assert!(marks[0].until >= before + 3_500);
     assert!(marks[0].until <= before + 3_700);
     runner.shutdown().await.unwrap();
@@ -3207,7 +3207,7 @@ async fn openai_tpm_rate_limit_marks_a_short_cooldown_without_replaying_the_turn
 
 #[tokio::test]
 async fn a_rate_limit_does_not_mark_a_role_step_exhausted() {
-    let mut h = Harness::new_role("pi", None, "implementer-deepseek");
+    let mut h = Harness::new_role("pi", None, "reviewer-deepseek");
     let runner = h.start().await;
     runner.handle().resume().await.unwrap();
     let work = h.input().await;
@@ -3557,7 +3557,7 @@ fn runaway_reports(store: &Store) -> Vec<boblm_store::SubagentReport> {
 
 #[tokio::test]
 async fn runaway_tokens_count_cache_and_output_once_and_hold_unconfirmed_input() {
-    let mut h = Harness::new_role("pi", None, "implementer-deepseek");
+    let mut h = Harness::new_role("pi", None, "reviewer-deepseek");
     let runner = h.start().await;
     let client = runner.handle();
     client.resume().await.unwrap();
@@ -3633,7 +3633,7 @@ async fn runaway_tokens_count_cache_and_output_once_and_hold_unconfirmed_input()
 
 #[tokio::test]
 async fn runaway_calls_crossing_interrupts_and_reports_once() {
-    let mut h = Harness::new_role("pi", None, "implementer-deepseek");
+    let mut h = Harness::new_role("pi", None, "reviewer-deepseek");
     h.store
         .record_events(
             "s",
@@ -3676,7 +3676,7 @@ async fn runaway_calls_crossing_interrupts_and_reports_once() {
 
 #[tokio::test]
 async fn runaway_parent_ping_starts_a_fresh_round_and_retry_does_not() {
-    let mut h = Harness::new_role("pi", None, "implementer-deepseek");
+    let mut h = Harness::new_role("pi", None, "reviewer-deepseek");
     let runner = h.start().await;
     let client = runner.handle();
     client.resume().await.unwrap();
