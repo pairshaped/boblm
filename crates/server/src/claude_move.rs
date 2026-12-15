@@ -10,7 +10,7 @@ use crate::claude_account::{self, plan_label};
 use axum::{Json, extract::State, http::StatusCode};
 use boblm_protocol::client::{ClaudeMoveStatus, MoveClaudeAccount, MoveClaudeAccountReply, shown};
 use boblm_runner::SessionHandle;
-use boblm_tuning::{CLAUDE_ACCOUNT_KEY_PLAN_A, CLAUDE_PLAN_ACCOUNTS};
+use boblm_tuning::{CLAUDE_ACCOUNT_KEY_PLAN_A, CLAUDE_ACCOUNT_KEY_PLAN_B};
 use std::sync::Arc;
 
 pub(crate) async fn move_account(
@@ -116,7 +116,7 @@ impl App {
                 "{name} runs on a Claude API account, and API chats never move. Nothing was changed."
             )));
         }
-        if !CLAUDE_PLAN_ACCOUNTS.contains(&target) {
+        if ![CLAUDE_ACCOUNT_KEY_PLAN_A, CLAUDE_ACCOUNT_KEY_PLAN_B].contains(&target) {
             return Err(refused(format!(
                 "{} is not a Claude plan account. Use claude-plan-a or claude-plan-b; API accounts are never a destination. Nothing was changed.",
                 shown(target)
