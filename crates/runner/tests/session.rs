@@ -172,7 +172,7 @@ impl Harness {
                     id: "s",
                     project_id: "project",
                     agent,
-                    model: "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                    model: "deepseek-ai/DeepSeek-V4.1-Flash-1214",
                     effort: Some("high"),
                     speed: None,
                     created_at: 1,
@@ -201,7 +201,7 @@ impl Harness {
             "implementer"
         };
         let model = if agent == "pi" {
-            "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+            "deepseek-ai/DeepSeek-V4.1-Flash-1214"
         } else if role == "reviewer" {
             "gpt-6-luna"
         } else {

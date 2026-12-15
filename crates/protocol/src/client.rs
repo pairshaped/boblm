@@ -1152,10 +1152,10 @@ mod tests {
     fn a_model_decides_the_agent_and_a_bad_choice_lists_what_is_allowed() {
         assert_eq!(check_choice("sonnet", Some("high")), Ok(Agent::Claude));
         assert_eq!(
-            check_choice("deepseek-ai/DeepSeek-V4.1-Flash-1017", Some("high")),
+            check_choice("deepseek-ai/DeepSeek-V4.1-Flash-1214", Some("high")),
             Ok(Agent::Pi)
         );
-        assert!(check_choice("deepseek-ai/DeepSeek-V4.1-Flash-1017", Some("low")).is_err());
+        assert!(check_choice("deepseek-ai/DeepSeek-V4.1-Flash-1214", Some("low")).is_err());
         assert_eq!(check_choice("opus", None), Ok(Agent::Claude));
         let unknown = check_choice("gpt-9", None).unwrap_err();
         assert!(
@@ -1188,7 +1188,7 @@ mod tests {
                 ("fable", "fable"),
                 ("sonnet", "sonnet"),
                 ("haiku", "haiku"),
-                ("deepseek-ai/DeepSeek-V4.1-Flash-1017", "dsf"),
+                ("deepseek-ai/DeepSeek-V4.1-Flash-1214", "dsf"),
             ]
             .map(|(m, l)| (m.to_owned(), l.to_owned()))
         );

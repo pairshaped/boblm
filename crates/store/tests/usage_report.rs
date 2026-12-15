@@ -18,7 +18,7 @@ fn migrations_032_and_033_backfill_dedupe_and_keep_the_aggregate_current() {
         .unwrap();
     for (id, agent, model) in [
         ("codex-chat", "codex", "gpt-6.1-sol"),
-        ("pi-chat", "pi", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+        ("pi-chat", "pi", "deepseek-ai/DeepSeek-V4.1-Flash-1214"),
     ] {
         store
             .create_session_in(boblm_store::NewSession {
@@ -72,7 +72,7 @@ fn migrations_032_and_033_backfill_dedupe_and_keep_the_aggregate_current() {
             .record_event(
                 "pi-chat",
                 "agent_event",
-                json!({"type":"assistant","message":{"id":"p1","model":"deepseek-ai/DeepSeek-V4.1-Flash-1017","content":[],"usage":{"input_tokens":2000,"output_tokens":output,"cache_read_input_tokens":800,"cache_creation_input_tokens":0}}}),
+                json!({"type":"assistant","message":{"id":"p1","model":"deepseek-ai/DeepSeek-V4.1-Flash-1214","content":[],"usage":{"input_tokens":2000,"output_tokens":output,"cache_read_input_tokens":800,"cache_creation_input_tokens":0}}}),
                 day_two + offset,
             )
             .unwrap();

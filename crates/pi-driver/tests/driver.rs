@@ -2,7 +2,7 @@ use boblm_pi_driver::{PiOptions, PiSession};
 use boblm_protocol::{Event, LifecycleState};
 use std::{path::Path, time::Duration};
 use tokio::{process::Command, time::timeout};
-const MODEL: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1017";
+const MODEL: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1214";
 fn fake(mode: &str) -> Command {
     let mut c = Command::new("python3");
     c.arg("-u")

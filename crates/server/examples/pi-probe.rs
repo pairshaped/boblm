@@ -8,7 +8,7 @@ use boblm_server::app::App;
 use boblm_store::{Session, Store};
 use std::{io, path::Path, sync::Arc, time::Duration};
 use tokio::{process::Command, time::timeout};
-const MODEL: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1017";
+const MODEL: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1214";
 struct NeverSpawn;
 #[async_trait]
 impl DriverFactory for NeverSpawn {

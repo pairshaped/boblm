@@ -288,7 +288,7 @@ fn seed_usage(store: &Store) -> Result<(), Box<dyn std::error::Error>> {
         .ok_or("fixture project missing")?;
     for (id, agent, model) in [
         ("usage-codex", "codex", "gpt-6.1-sol"),
-        ("usage-pi", "pi", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+        ("usage-pi", "pi", "deepseek-ai/DeepSeek-V4.1-Flash-1214"),
     ] {
         store.create_session_in(boblm_store::NewSession {
             id,

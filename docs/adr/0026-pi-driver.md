@@ -7,7 +7,7 @@ The tuning catalog offers DeepInfra's DeepSeek model IDs, with agent `pi` and tw
 thinking levels, medium and high (the default). Every Pi chat reasons; DeepInfra
 disables reasoning unless the request asks for it.
 The model determines the agent for the life of the chat (ADR 0023). Pi uses the
-`deepinfra` provider. The catalog offers only `deepseek-ai/DeepSeek-V4.1-Flash-1017`, DeepSeek's update to
+`deepinfra` provider. The catalog offers only `deepseek-ai/DeepSeek-V4.1-Flash-1214`, DeepSeek's update to
 V4.1 Flash with better reasoning, coding and agentic results and shorter output. The
 plain `DeepSeek-V4.1-Flash` ID is a separate, older model on DeepInfra, not an alias. The driver writes a credential-free models.json from that catalog
 on each spawn, using DeepInfra's OpenAI-compatible API with Pi's `deepseek` thinking

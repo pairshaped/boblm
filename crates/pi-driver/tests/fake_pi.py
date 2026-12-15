@@ -6,7 +6,7 @@ assert all('fictional-provider-key' not in arg for arg in sys.argv)
 with open(os.path.join(os.environ['PI_CODING_AGENT_DIR'],'settings.json')) as f:settings=json.load(f)
 assert settings['retry']=={'enabled':False,'provider':{'maxRetries':2}}
 assert settings['compaction']['enabled'] is False
-state={'sessionFile':'/fake/'+str(uuid.uuid4())+'.jsonl','model':{'provider':'deepinfra','id':'deepseek-ai/DeepSeek-V4.1-Flash-1017'},'thinkingLevel':'low'}
+state={'sessionFile':'/fake/'+str(uuid.uuid4())+'.jsonl','model':{'provider':'deepinfra','id':'deepseek-ai/DeepSeek-V4.1-Flash-1214'},'thinkingLevel':'low'}
 if '--session' in sys.argv and mode!='wrong_resume':state['sessionFile']=sys.argv[sys.argv.index('--session')+1]
 if mode=='exit_start':sys.exit(2)
 if mode=='fork_child':

@@ -371,8 +371,8 @@ pub fn provider_group(
     }
 }
 
-/// Model ID for DeepSeek V4.1 Flash 1017, used by Pi for explicit-model chats.
-pub const MODEL_DEEPSEEK_V41_FLASH: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1017";
+/// Model ID for DeepSeek V4.1 Flash 1214, used by Pi for explicit-model chats.
+pub const MODEL_DEEPSEEK_V41_FLASH: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1214";
 /// Model ID for GPT-6.1 Sol, kept so chats that stored it stay usable.
 pub const MODEL_GPT_6_1_SOL: &str = "gpt-6.1-sol";
 /// Model ID for GPT-6.1 Terra.

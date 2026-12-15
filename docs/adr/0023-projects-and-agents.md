@@ -109,7 +109,7 @@ and conversation changes use `agent_session_changed`.
 `MODELS` in `crates/tuning/src/lib.rs` offers exactly ten models: opus, fable (Claude Fable, currently 5.2), sonnet, haiku,
 sol (`gpt-6.2-sol`, also `CODEX_DEFAULT_MODEL`), astra (`gpt-6.2-astra`), sol-6.1 (`gpt-6.1-sol`),
 terra (`gpt-6.1-terra`), luna (`gpt-6-luna`) and Pi-backed dsf
-(`deepseek-ai/DeepSeek-V4.1-Flash-1017`). Each entry has a short `label` for tight places:
+(`deepseek-ai/DeepSeek-V4.1-Flash-1214`). Each entry has a short `label` for tight places:
 the model selectors, the drawer header and tool text. Tool text shows `label (id)` where there
 is room. Labels are unique, because `spawn_peer` resolves a catalog label to its model ID. Chats that
 stored `gpt-6.1-sol` keep it and it stays selectable as `sol-6.1`. Stored settings, routing state, Pi's models.json and every `model` argument keep

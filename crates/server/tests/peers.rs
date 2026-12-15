@@ -261,7 +261,7 @@ async fn usage_report_groups_fixture_events_by_model_week_and_account_day() {
         .unwrap();
     for (id, agent, model) in [
         ("codex-chat", "codex", "gpt-6.1-sol"),
-        ("pi-chat", "pi", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+        ("pi-chat", "pi", "deepseek-ai/DeepSeek-V4.1-Flash-1214"),
     ] {
         store
             .create_session_in(boblm_store::NewSession {
@@ -299,7 +299,7 @@ async fn usage_report_groups_fixture_events_by_model_week_and_account_day() {
         .record_event(
             "pi-chat",
             "agent_event",
-            serde_json::json!({"type":"assistant","message":{"id":"p1","model":"deepseek-ai/DeepSeek-V4.1-Flash-1017","content":[],"usage":{"input_tokens":2000,"output_tokens":300,"cache_read_input_tokens":800,"cache_creation_input_tokens":0}}}),
+            serde_json::json!({"type":"assistant","message":{"id":"p1","model":"deepseek-ai/DeepSeek-V4.1-Flash-1214","content":[],"usage":{"input_tokens":2000,"output_tokens":300,"cache_read_input_tokens":800,"cache_creation_input_tokens":0}}}),
             day_two,
         )
         .unwrap();
