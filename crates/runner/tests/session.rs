@@ -200,7 +200,9 @@ impl Harness {
         } else {
             "implementer"
         };
-        let model = if agent == "pi" {
+        let model = if agent == "pi" && step.contains("fireworks") {
+            boblm_tuning::MODEL_DEEPSEEK_V41_FLASH_FIREWORKS
+        } else if agent == "pi" {
             "deepseek-ai/DeepSeek-V4.1-Flash-1214"
         } else if role == "reviewer" {
             "gpt-6-luna"
@@ -211,6 +213,8 @@ impl Harness {
             "openai-api"
         } else if step.contains("deepseek") {
             "deepseek"
+        } else if step.contains("fireworks") {
+            "fireworks"
         } else {
             "codex-plan"
         };
@@ -3082,6 +3086,30 @@ async fn pi_quota_rejection_marks_the_deepseek_reviewer_step_until_the_retry_int
     assert_eq!(marks[0].step, boblm_tuning::StepId::ReviewerDeepSeek);
     assert!(marks[0].until >= before + 3_500);
     assert!(marks[0].until <= before + 3_700);
+    runner.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn pi_quota_rejection_marks_only_the_fireworks_reviewer_step() {
+    let mut h = Harness::new_role("pi", None, "reviewer-fireworks");
+    let runner = h.start().await;
+    runner.handle().resume().await.unwrap();
+    let work = h.input().await;
+    h.lifecycle(&work.uuid, LifecycleState::Started);
+    h.events
+        .send(provider_error(
+            "Pi stopped this turn with an error: 402 Payment Required: insufficient balance.",
+        ))
+        .unwrap();
+    h.events
+        .send(Event::Result {
+            subtype: Some("error_during_execution".into()),
+            is_error: Some(true),
+        })
+        .unwrap();
+    let marks = role_marks(&h.store).await;
+    assert_eq!(marks.len(), 1);
+    assert_eq!(marks[0].step, boblm_tuning::StepId::ReviewerFireworks);
     runner.shutdown().await.unwrap();
 }
 

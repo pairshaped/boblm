@@ -500,8 +500,8 @@ pub async fn read_secret(file: &str, key: &[String], cwd: &Path) -> Result<Strin
         file,
         key,
         cwd,
-        "the Pi provider key",
-        "PI_SOPS_KEY in crates/tuning",
+        "a Pi provider key",
+        "PI_PROVIDERS in crates/tuning",
     )
     .await
 }

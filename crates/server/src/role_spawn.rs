@@ -167,7 +167,7 @@ pub fn resolve_route(
         boblm_tuning::claude_accounts::choose_below(
             &candidates,
             now_ms / 1000,
-            boblm_tuning::ROLE_REVIEWER_PLAN_MAX_WEEKLY_PERCENT,
+            boblm_tuning::ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT,
         )
         .or(plan)
     } else {
@@ -266,7 +266,7 @@ pub fn account_key_for_route(route: &ChosenRoute) -> Option<&'static str> {
         AccountKind::CodexPlan => Some(boblm_tuning::CODEX_ACCOUNT_KEY_PLAN),
         AccountKind::OpenAiApi => Some(boblm_tuning::CODEX_ACCOUNT_KEY_API),
         AccountKind::ClaudeApi | AccountKind::ClaudePlan => route.account_key,
-        AccountKind::DeepSeek => None,
+        AccountKind::DeepSeek | AccountKind::Fireworks => None,
     }
 }
 

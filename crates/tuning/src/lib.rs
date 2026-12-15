@@ -288,8 +288,10 @@ pub const MAX_NOTIFICATION_TITLE_CHARS: usize = 100;
 pub const MAX_OPEN_CLAUDE_PLAN_AGENTS: usize = 16;
 /// Most unarchived chats on the Codex plan account, including credits.
 pub const MAX_OPEN_CODEX_PLAN_AGENTS: usize = 10;
-/// Most unarchived chats on the DeepSeek API, across all chats.
+/// Most unarchived chats on the DeepSeek DeepInfra API, across all chats.
 pub const MAX_OPEN_DSF_API_AGENTS: usize = 5;
+/// Most unarchived chats on the Fireworks DeepSeek backup, across all chats.
+pub const MAX_OPEN_DSF_FIREWORKS_AGENTS: usize = 5;
 /// Most unarchived Haiku API chats per Claude API account, across all chats.
 pub const MAX_OPEN_HAIKU_API_AGENTS: usize = 3;
 /// Most unarchived reviewers per provider account, across all chats.
@@ -342,14 +344,17 @@ pub const ROLE_IMPLEMENTER_SIMPLE_EFFORT: &str = "medium";
 pub const ROLE_PLANNER_EFFORT: &str = "high";
 /// Effort for the DeepSeek reviewer fallback on DeepInfra (a Pi effort; see `PI_EFFORTS`).
 pub const ROLE_REVIEWER_DEEPSEEK_EFFORT: &str = "high";
+/// Effort for the DeepSeek reviewer backup on Fireworks (a Pi effort; see `PI_EFFORTS`).
+pub const ROLE_REVIEWER_DEEPSEEK_FIREWORKS_EFFORT: &str = "high";
 /// Effort for Haiku reviews on the Claude Platform API credit.
 pub const ROLE_REVIEWER_HAIKU_EFFORT: &str = "xhigh";
 /// Effort for the Luna reviewer steps (OpenAI API credit and Codex plan).
 pub const ROLE_REVIEWER_LUNA_EFFORT: &str = "xhigh";
-/// Weekly used percent at or above which a plan reviewer step (Luna on the Codex plan, Haiku on
-/// a Claude plan) skips a plan account. Reviewers stop well before the shared cutoff and leave
-/// allowance for implementers, planners and owner chats (ADR 0043).
-pub const ROLE_REVIEWER_PLAN_MAX_WEEKLY_PERCENT: f64 = 80.0;
+/// Weekly used percent at or above which the Haiku reviewer step on a Claude plan skips a plan
+/// account. Haiku reviewers stop well before the shared cutoff and leave allowance for
+/// implementers, planners and owner chats. The Luna step on the Codex plan has no such ceiling
+/// (ADR 0043).
+pub const ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT: f64 = 80.0;
 /// Whether role subagent tools are exposed. The cutover set this to true.
 pub const ROLE_SUBAGENTS_ENABLED: bool = true;
 /// Classify the current provider billing group from the stored session choice.
@@ -367,12 +372,16 @@ pub fn provider_group(
         ("claude", _, None | Some(CLAUDE_ACCOUNT_KEY_PLAN_A)) => Some(ProviderGroup::ClaudePlanA),
         ("claude", _, Some(CLAUDE_ACCOUNT_KEY_PLAN_B)) => Some(ProviderGroup::ClaudePlanB),
         ("pi", MODEL_DEEPSEEK_V41_FLASH, _) => Some(ProviderGroup::DsfApi),
+        ("pi", MODEL_DEEPSEEK_V41_FLASH_FIREWORKS, _) => Some(ProviderGroup::DsfFireworks),
         _ => None,
     }
 }
 
 /// Model ID for DeepSeek V4.1 Flash 1214, used by Pi for explicit-model chats.
 pub const MODEL_DEEPSEEK_V41_FLASH: &str = "deepseek-ai/DeepSeek-V4.1-Flash-1214";
+/// Model ID for the same DeepSeek model on Fireworks, the backup provider for DeepInfra.
+pub const MODEL_DEEPSEEK_V41_FLASH_FIREWORKS: &str =
+    "accounts/fireworks/models/deepseek-v4p1-flash-1214";
 /// Model ID for GPT-6.1 Sol, kept so chats that stored it stay usable.
 pub const MODEL_GPT_6_1_SOL: &str = "gpt-6.1-sol";
 /// Model ID for GPT-6.1 Terra.
@@ -429,7 +438,61 @@ pub const MODELS: &[ModelSpec] = &[
         efforts: PI_EFFORTS,
         speeds: &[],
     },
+    ModelSpec {
+        id: MODEL_DEEPSEEK_V41_FLASH_FIREWORKS,
+        label: "dsf-fw",
+        agent: "pi",
+        efforts: PI_EFFORTS,
+        speeds: &[],
+    },
 ];
+/// One OpenAI-compatible provider that serves a Pi model. A Pi child gets every provider's key
+/// that is available, and the chat's model decides which provider it talks to.
+pub struct PiProvider {
+    /// Pi provider name, as written in its model catalog and `--provider`.
+    pub id: &'static str,
+    /// The one model this provider serves.
+    pub model: &'static str,
+    /// Environment variable that carries the key into the Pi child; also the SOPS object key
+    /// extracted from `PI_SOPS_FILE`.
+    pub api_key_env: &'static str,
+    pub base_url: &'static str,
+    pub thinking_format: &'static str,
+    /// USD per million tokens, used only for Pi's estimate.
+    pub cost_input: f64,
+    pub cost_cache_read: f64,
+    pub cost_output: f64,
+}
+
+/// Pi providers, DeepInfra first. Fireworks is the backup for the same DeepSeek model.
+pub const PI_PROVIDERS: &[PiProvider] = &[
+    PiProvider {
+        id: PI_DEEPINFRA_PROVIDER,
+        model: MODEL_DEEPSEEK_V41_FLASH,
+        api_key_env: PI_DEEPINFRA_API_KEY_ENV,
+        base_url: PI_DEEPINFRA_BASE_URL,
+        thinking_format: PI_DEEPINFRA_THINKING_FORMAT,
+        cost_input: PI_DEEPINFRA_COST_INPUT,
+        cost_cache_read: PI_DEEPINFRA_COST_CACHE_READ,
+        cost_output: PI_DEEPINFRA_COST_OUTPUT,
+    },
+    PiProvider {
+        id: PI_FIREWORKS_PROVIDER,
+        model: MODEL_DEEPSEEK_V41_FLASH_FIREWORKS,
+        api_key_env: PI_FIREWORKS_API_KEY_ENV,
+        base_url: PI_FIREWORKS_BASE_URL,
+        thinking_format: PI_FIREWORKS_THINKING_FORMAT,
+        cost_input: PI_FIREWORKS_COST_INPUT,
+        cost_cache_read: PI_FIREWORKS_COST_CACHE_READ,
+        cost_output: PI_FIREWORKS_COST_OUTPUT,
+    },
+];
+
+/// The Pi provider that serves a model, if any.
+pub fn pi_provider(model: &str) -> Option<&'static PiProvider> {
+    PI_PROVIDERS.iter().find(|provider| provider.model == model)
+}
+
 /// Codex models taken out of service when the ChatGPT plan lapsed to free (where code may be
 /// used for training) and the OpenAI API credit ran out. No chat may be created with or
 /// switched to them. Move an entry back into `MODELS` to offer it again.
@@ -514,7 +577,7 @@ pub const PI_DEFAULT_EFFORT: &str = "high";
 /// providers disable reasoning unless the request asks for it. Pi sends these models a
 /// Thinking levels offered for Pi models. Every Pi chat reasons, and DeepInfra disables
 /// reasoning unless the request asks for it. Pi sends each level as DeepSeek's own
-/// `reasoning_effort` (see PI_PROVIDER_COMPAT_THINKING_FORMAT).
+/// `reasoning_effort` (see the providers' thinking-format settings).
 pub const PI_EFFORTS: &[&str] = &["medium", "high"];
 /// Maximum provider diagnostic characters retained in a Pi error sentence.
 pub const PI_ERROR_MAX_CHARS: usize = 512;
@@ -522,27 +585,41 @@ pub const PI_ERROR_MAX_CHARS: usize = 512;
 pub const PI_MCP_MAX_BYTES: usize = MAX_BODY_BYTES;
 /// Time allowed for a Pi peer-tool HTTP request.
 pub const PI_MCP_TIMEOUT: Duration = Duration::from_secs(30);
-/// Context window for the offered DeepInfra DeepSeek models.
-pub const PI_MODEL_CONTEXT_WINDOW: usize = 1_048_576;
-/// DeepInfra list cached-input price in USD per million tokens, used only for Pi's estimate.
-pub const PI_MODEL_COST_CACHE_READ: f64 = 0.006;
-/// DeepInfra list uncached-input price in USD per million tokens, used only for Pi's estimate.
-pub const PI_MODEL_COST_INPUT: f64 = 0.20;
-/// DeepInfra list output price in USD per million tokens, used only for Pi's estimate.
-pub const PI_MODEL_COST_OUTPUT: f64 = 0.60;
-/// Maximum output tokens advertised to Pi for the offered DeepInfra models.
-pub const PI_MODEL_MAX_TOKENS: usize = 131_072;
-/// Provider that serves Pi's DeepSeek models.
-pub const PI_PROVIDER: &str = "deepinfra";
-/// Pi wire protocol for the provider. The OpenAI-compatible path lets Pi send DeepSeek's
-/// native `reasoning_effort` instead of an Anthropic thinking budget DeepInfra ignores.
-pub const PI_PROVIDER_API: &str = "openai-completions";
-/// Environment variable that carries the provider key into the Pi child.
-pub const PI_PROVIDER_API_KEY_ENV: &str = "DEEPINFRA_API_KEY";
+/// DeepInfra's API key variable, also the SOPS object key and the Pi child's environment name.
+pub const PI_DEEPINFRA_API_KEY_ENV: &str = "DEEPINFRA_API_KEY";
 /// DeepInfra OpenAI-compatible API base URL; Pi appends `/chat/completions`.
-pub const PI_PROVIDER_BASE_URL: &str = "https://api.deepinfra.com/v1/openai";
+pub const PI_DEEPINFRA_BASE_URL: &str = "https://api.deepinfra.com/v1/openai";
+/// DeepInfra list cached-input price in USD per million tokens, used only for Pi's estimate.
+pub const PI_DEEPINFRA_COST_CACHE_READ: f64 = 0.006;
+/// DeepInfra list uncached-input price in USD per million tokens, used only for Pi's estimate.
+pub const PI_DEEPINFRA_COST_INPUT: f64 = 0.20;
+/// DeepInfra list output price in USD per million tokens, used only for Pi's estimate.
+pub const PI_DEEPINFRA_COST_OUTPUT: f64 = 0.60;
+/// Pi provider name for DeepInfra.
+pub const PI_DEEPINFRA_PROVIDER: &str = "deepinfra";
 /// Pi compat setting that sends `thinking` plus DeepSeek's native `reasoning_effort`.
-pub const PI_PROVIDER_COMPAT_THINKING_FORMAT: &str = "deepseek";
+pub const PI_DEEPINFRA_THINKING_FORMAT: &str = "deepseek";
+/// Fireworks' API key variable, also the SOPS object key and the Pi child's environment name.
+pub const PI_FIREWORKS_API_KEY_ENV: &str = "FIREWORKS_API_KEY";
+/// Fireworks OpenAI-compatible API base URL; Pi appends `/chat/completions`.
+pub const PI_FIREWORKS_BASE_URL: &str = "https://api.fireworks.ai/inference/v1";
+/// Fireworks list cached-input price in USD per million tokens, used only for Pi's estimate.
+pub const PI_FIREWORKS_COST_CACHE_READ: f64 = 0.003;
+/// Fireworks list uncached-input price in USD per million tokens, used only for Pi's estimate.
+pub const PI_FIREWORKS_COST_INPUT: f64 = 0.15;
+/// Fireworks list output price in USD per million tokens, used only for Pi's estimate.
+pub const PI_FIREWORKS_COST_OUTPUT: f64 = 0.60;
+/// Pi provider name for Fireworks.
+pub const PI_FIREWORKS_PROVIDER: &str = "fireworks";
+/// Pi compat setting for Fireworks' reasoning control (see ADR 0026).
+pub const PI_FIREWORKS_THINKING_FORMAT: &str = "deepseek";
+/// Context window for the offered DeepSeek models on both providers.
+pub const PI_MODEL_CONTEXT_WINDOW: usize = 1_048_576;
+/// Maximum output tokens advertised to Pi for the offered DeepSeek models.
+pub const PI_MODEL_MAX_TOKENS: usize = 131_072;
+/// Pi wire protocol for both providers. The OpenAI-compatible path lets Pi send DeepSeek's
+/// native `reasoning_effort` instead of an Anthropic thinking budget the providers ignore.
+pub const PI_PROVIDER_API: &str = "openai-completions";
 /// Provider SDK retries inside one Pi request. They happen before `agent_end`, so they keep
 /// turn boundaries reliable; Pi's own turn retry is disabled because it emits `agent_end` first.
 pub const PI_PROVIDER_MAX_RETRIES: usize = 2;
@@ -550,8 +627,6 @@ pub const PI_PROVIDER_MAX_RETRIES: usize = 2;
 pub const PI_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Home-relative SOPS file holding the Pi provider credential; resolve its symlink at spawn.
 pub const PI_SOPS_FILE: &str = "~/.config/sops/user-secrets.yaml";
-/// Object-key path extracted from PI_SOPS_FILE, never the whole document.
-pub const PI_SOPS_KEY: &[&str] = &["DEEPINFRA_API_KEY"];
 /// Time allowed for Pi startup, tool discovery and session validation.
 pub const PI_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 /// Instructions appended to Pi's system prompt for unattended chats.

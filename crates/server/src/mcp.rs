@@ -602,7 +602,7 @@ impl Peers {
         )
     }
     #[tool(
-        description = "Read token usage and estimated cost by model and week, with cache hit rate and call counts. Optional since and until dates are inclusive Toronto YYYY-MM-DD values; the default is the last 7 days. Optional model and provider filters narrow the rows. Claude and Codex subscription plans report tokens only; Pi reports an estimated dollar cost from the configured PI_MODEL_COST prices. Also returns each Claude and Codex account's last weekly allowance reading per day, with the daily percentage-point change where the same reset window is available. Reading never starts an agent."
+        description = "Read token usage and estimated cost by model and week, with cache hit rate and call counts. Optional since and until dates are inclusive Toronto YYYY-MM-DD values; the default is the last 7 days. Optional model and provider filters narrow the rows. Claude and Codex subscription plans report tokens only; Pi reports an estimated dollar cost from the configured PI_PROVIDERS cost prices. Also returns each Claude and Codex account's last weekly allowance reading per day, with the daily percentage-point change where the same reset window is available. Reading never starts an agent."
     )]
     async fn usage_report(&self, Parameters(args): Parameters<UsageReportArgs>) -> CallToolResult {
         result(

@@ -136,3 +136,26 @@ plus refusal of the second duplicate while the first remains pending. Both asser
 failed under deliberate FIFO and refusal-removal mutations. The reviewer report and
 its final disposition were read in full, and the reviewer chat was archived.
 `bin/check` passed again after these changes.
+
+## Fireworks backup check (2026-12-15)
+
+Pi 1.8.0 (`@earendil-works/pi-coding-agent`) in a throwaway install, with `pi-probe` in its
+`remember` mode and a 1500-token output cap. DeepSeek V4.1 Flash 1214 on both providers,
+effort high, through the server's SOPS boundary. One paid turn each; no retries.
+
+| Provider | Input | Output | Reasoning | Pi estimated USD | Evidence |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Fireworks `accounts/fireworks/models/deepseek-v4p1-flash-1214` | 2183 | 58 | 55 | 0.000362 | `thinking` block, then answer `OK` |
+| DeepInfra `deepseek-ai/DeepSeek-V4.1-Flash-1214` | 2183 | 4 | 0 | 0.000439 | Answer `OK cobalt` |
+
+Fireworks accepts the `deepseek` thinking format. Direct requests with the same key (a few
+tokens each) showed `reasoning_effort` high and medium and `thinking: enabled` returning
+reasoning content and `reasoning_tokens`, while `reasoning_effort: none` and
+`thinking: disabled` returned none. High and medium gave identical reasoning on a trivial
+prompt, so whether Fireworks distinguishes them is unconfirmed.
+
+Pi 1.x does not resolve a bare environment-variable name in models.json `apiKey`: a local
+mock showed it sent the name itself as the bearer token, so the first Fireworks turn got 401
+and DeepInfra would have too. The driver now writes `$NAME`, which both providers
+authenticated with. The globally installed Pi on this host had been removed (its pnpm
+global directory held only Codex), so the checks used a temporary install, deleted afterward.

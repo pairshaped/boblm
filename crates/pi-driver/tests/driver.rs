@@ -20,7 +20,7 @@ async fn start(mode: &str) -> (tempfile::TempDir, PiSession) {
             resume: None,
             model: MODEL,
             effort: Some("xhigh"),
-            api_key: "fictional-provider-key",
+            api_keys: &[("DEEPINFRA_API_KEY", "fictional-provider-key")],
             mcp: None,
         },
     )
@@ -227,7 +227,7 @@ async fn pi_resume_checks_the_file_and_reported_identity() {
             resume: Some(path.to_str().unwrap()),
             model: MODEL,
             effort: None,
-            api_key: "fictional-provider-key",
+            api_keys: &[("DEEPINFRA_API_KEY", "fictional-provider-key")],
             mcp: None,
         };
         let session = PiSession::spawn_command(fake(mode), options).await;
@@ -253,7 +253,7 @@ async fn pi_resume_checks_the_file_and_reported_identity() {
         resume: Some(path.to_str().unwrap()),
         model: MODEL,
         effort: None,
-        api_key: "fictional-provider-key",
+        api_keys: &[("DEEPINFRA_API_KEY", "fictional-provider-key")],
         mcp: None,
     };
     assert!(
@@ -310,7 +310,7 @@ async fn pi_startup_failures_and_drop_stop_the_process_group() {
             resume: None,
             model: MODEL,
             effort: Some("xhigh"),
-            api_key: "fictional-provider-key",
+            api_keys: &[("DEEPINFRA_API_KEY", "fictional-provider-key")],
             mcp: Some(McpEndpoint {
                 url: "http://127.0.0.1:1/mcp/test",
                 token: "fictional-capability",
@@ -333,7 +333,7 @@ async fn pi_startup_failures_and_drop_stop_the_process_group() {
             resume: None,
             model: MODEL,
             effort: Some("xhigh"),
-            api_key: "fictional-provider-key",
+            api_keys: &[("DEEPINFRA_API_KEY", "fictional-provider-key")],
             mcp: None,
         },
     )
@@ -409,7 +409,7 @@ async fn pi_project_settings_cannot_enable_hidden_retry_or_compaction() {
                 resume: None,
                 model: MODEL,
                 effort: None,
-                api_key: "fictional-provider-key",
+                api_keys: &[("DEEPINFRA_API_KEY", "fictional-provider-key")],
                 mcp: None,
             },
         )
@@ -431,7 +431,7 @@ async fn pi_project_settings_cannot_enable_hidden_retry_or_compaction() {
             resume: None,
             model: MODEL,
             effort: None,
-            api_key: "fictional-provider-key",
+            api_keys: &[("DEEPINFRA_API_KEY", "fictional-provider-key")],
             mcp: None,
         },
     )
@@ -550,5 +550,39 @@ async fn usage_uses_pi_context_snapshot_instead_of_cumulative_tokens() {
             break;
         }
     }
+    session.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn pi_models_file_lists_every_provider_and_no_key_values() {
+    let dir = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
+    let session = PiSession::spawn_command(
+        fake("normal"),
+        PiOptions {
+            cwd: dir.path(),
+            state_dir: &dir.path().join("state"),
+            resume: None,
+            model: MODEL,
+            effort: None,
+            api_keys: &[
+                ("DEEPINFRA_API_KEY", "fictional-provider-key"),
+                ("FIREWORKS_API_KEY", "fictional-backup-key"),
+            ],
+            mcp: None,
+        },
+    )
+    .await
+    .unwrap();
+    let text = std::fs::read_to_string(dir.path().join("state/models.json")).unwrap();
+    assert!(!text.contains("fictional-provider-key") && !text.contains("fictional-backup-key"));
+    let models: serde_json::Value = serde_json::from_str(&text).unwrap();
+    for provider in boblm_tuning::PI_PROVIDERS {
+        let entry = &models["providers"][provider.id];
+        assert_eq!(entry["apiKey"], format!("${}", provider.api_key_env));
+        assert_eq!(entry["baseUrl"], provider.base_url);
+        assert_eq!(entry["models"][0]["id"], provider.model);
+        assert_eq!(entry["models"][0]["cost"]["input"], provider.cost_input);
+    }
+    assert_eq!(models["providers"].as_object().unwrap().len(), 2);
     session.stop().await.unwrap();
 }

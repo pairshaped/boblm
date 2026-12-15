@@ -1497,7 +1497,13 @@ impl Actor {
             }
             // Claude marks are per account, not per role step.
             boblm_tuning::AccountKind::ClaudeApi => false,
-            boblm_tuning::AccountKind::DeepSeek => session.agent == "pi",
+            boblm_tuning::AccountKind::DeepSeek => {
+                session.agent == "pi" && session.model == boblm_tuning::MODEL_DEEPSEEK_V41_FLASH
+            }
+            boblm_tuning::AccountKind::Fireworks => {
+                session.agent == "pi"
+                    && session.model == boblm_tuning::MODEL_DEEPSEEK_V41_FLASH_FIREWORKS
+            }
             _ => false,
         };
         if !matches {
@@ -1517,9 +1523,11 @@ impl Actor {
             boblm_tuning::AccountKind::ClaudeApi => {
                 boblm_tuning::claude_api_reset_at(boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A, now)
             }
-            boblm_tuning::AccountKind::DeepSeek => now.saturating_add(
-                i64::try_from(boblm_tuning::ROLE_EXHAUSTION_RETRY.as_secs()).unwrap_or(i64::MAX),
-            ),
+            boblm_tuning::AccountKind::DeepSeek | boblm_tuning::AccountKind::Fireworks => now
+                .saturating_add(
+                    i64::try_from(boblm_tuning::ROLE_EXHAUSTION_RETRY.as_secs())
+                        .unwrap_or(i64::MAX),
+                ),
             _ => return Ok(()),
         };
         let reason = if tpm {

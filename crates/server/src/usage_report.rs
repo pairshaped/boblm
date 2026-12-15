@@ -121,10 +121,12 @@ fn report_at(store: &Store, args: Args, now: DateTime<Utc>) -> Result<Value, Str
                 "cacheHitRate": cache_hit_rate,
                 "calls": bucket.calls,
             });
-            if bucket.provider == "pi" {
-                let cost = (input as f64 * boblm_tuning::PI_MODEL_COST_INPUT
-                    + cached as f64 * boblm_tuning::PI_MODEL_COST_CACHE_READ
-                    + bucket.output_tokens as f64 * boblm_tuning::PI_MODEL_COST_OUTPUT)
+            if bucket.provider == "pi"
+                && let Some(price) = boblm_tuning::pi_provider(&bucket.model)
+            {
+                let cost = (input as f64 * price.cost_input
+                    + cached as f64 * price.cost_cache_read
+                    + bucket.output_tokens as f64 * price.cost_output)
                     / 1_000_000.0;
                 value["estimatedCostUsd"] = json!(round6(cost));
             }
@@ -197,7 +199,7 @@ fn report_at(store: &Store, args: Args, now: DateTime<Utc>) -> Result<Value, Str
         "allowanceDaily": allowance,
         "notes": [
             "Claude and Codex are subscription plans, so their token groups have no dollar estimate.",
-            "Pi cost uses PI_MODEL_COST_INPUT, PI_MODEL_COST_CACHE_READ and PI_MODEL_COST_OUTPUT; cache writes have no separate published price and contribute nothing.",
+            "Pi cost uses each provider's cost prices in PI_PROVIDERS; cache writes have no separate published price and contribute nothing.",
             "allowanceDaily is the last weekly reading per account per day. dailyConsumedPercent is null when the previous calendar day is missing, the reset window changed, or usage dropped inside the window.",
             "Codex token counts come from thread/tokenUsage/updated; events recorded before this report existed have no Codex token breakdown."
         ]

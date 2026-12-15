@@ -1176,7 +1176,7 @@ mod tests {
     }
 
     #[test]
-    fn the_catalog_has_five_models_with_labels_and_refuses_parked_ones() {
+    fn the_catalog_has_six_models_with_labels_and_refuses_parked_ones() {
         let labels: Vec<_> = model_catalog()
             .into_iter()
             .map(|m| (m.model, m.label))
@@ -1189,6 +1189,10 @@ mod tests {
                 ("sonnet", "sonnet"),
                 ("haiku", "haiku"),
                 ("deepseek-ai/DeepSeek-V4.1-Flash-1214", "dsf"),
+                (
+                    "accounts/fireworks/models/deepseek-v4p1-flash-1214",
+                    "dsf-fw"
+                ),
             ]
             .map(|(m, l)| (m.to_owned(), l.to_owned()))
         );

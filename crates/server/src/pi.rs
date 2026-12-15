@@ -13,13 +13,27 @@ pub async fn spawn(
     effort: Option<&str>,
     mcp: Option<McpEndpoint<'_>>,
 ) -> io::Result<PiSession> {
-    let key: Vec<String> = boblm_tuning::PI_SOPS_KEY
+    let own = boblm_tuning::pi_provider(model).ok_or_else(|| {
+        io::Error::other(format!(
+            "Pi has no provider for the model {model}. Choose a model from the BobLM catalog."
+        ))
+    })?;
+    // The model's own provider key is required. Every other provider's key is passed when it
+    // can be read, so a chat switched to the backup provider keeps working; a missing one only
+    // matters when that provider is used, and Pi then reports the missing key itself.
+    let mut credentials = Vec::new();
+    for provider in boblm_tuning::PI_PROVIDERS {
+        let key = vec![provider.api_key_env.to_owned()];
+        match crate::secrets::read_secret(boblm_tuning::PI_SOPS_FILE, &key, cwd).await {
+            Ok(credential) => credentials.push((provider.api_key_env, credential)),
+            Err(error) if provider.id == own.id => return Err(io::Error::other(error)),
+            Err(_) => {}
+        }
+    }
+    let api_keys: Vec<(&str, &str)> = credentials
         .iter()
-        .map(|s| (*s).to_owned())
+        .map(|(name, credential)| (*name, credential.as_str()))
         .collect();
-    let credential = crate::secrets::read_secret(boblm_tuning::PI_SOPS_FILE, &key, cwd)
-        .await
-        .map_err(io::Error::other)?;
     PiSession::spawn_command(
         command,
         PiOptions {
@@ -28,7 +42,7 @@ pub async fn spawn(
             resume,
             model,
             effort,
-            api_key: &credential,
+            api_keys: &api_keys,
             mcp,
         },
     )

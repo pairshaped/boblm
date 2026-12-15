@@ -1,4 +1,4 @@
-# 0026: Pi chats through DeepInfra
+# 0026: Pi chats through DeepInfra and Fireworks
 
 ## Runtime and model choice
 
@@ -18,6 +18,21 @@ it hit the output cap. The compat block also turns off the developer role and us
 `max_tokens`, both of which DeepInfra requires. DeepSeek's max is reachable later by
 offering xhigh with a `thinkingLevelMap` entry mapping it to `max`; it is not offered
 because a test showed no gain on hard questions for about twice the time.
+
+## Fireworks backup
+
+The catalog also offers the same DeepSeek model on Fireworks (`dsf-fw`,
+`accounts/fireworks/models/deepseek-v4p1-flash-1214`) with the same two levels. Fireworks
+is the backup for DeepInfra quota, billing or outage failures (ADR 0043); no chat moves
+between providers on its own. `PI_PROVIDERS` in tuning holds one entry per provider: Pi
+provider name, model, key variable, base URL, thinking format and estimated prices.
+Fireworks' OpenAI-compatible API accepts the same `deepseek` thinking format. A live
+check showed `reasoning_effort` high returning reasoning content and reasoning tokens,
+and `thinking: {type: disabled}` or `reasoning_effort: none` turning them off. It does
+not publish how medium differs from high, and a trivial prompt showed no difference.
+The models.json lists both providers. Pi 1.x reads a bare `apiKey` name as a literal
+key, so the file writes `$DEEPINFRA_API_KEY` and `$FIREWORKS_API_KEY`, which Pi
+interpolates from the child's environment. The file still holds no key value.
 
 DeepInfra was chosen over Fireworks on cost and retention. Its default terms keep
 prompts in memory only, delete outputs once returned, log only request metadata,
@@ -128,12 +143,14 @@ Requests have bounded response sizes and deadlines and do not retry tool calls.
 
 ## Credentials
 
-`PI_SOPS_FILE` is `~/.config/sops/user-secrets.yaml`; `PI_SOPS_KEY` is the single
-object-key path `["DEEPINFRA_API_KEY"]`. Both live in crates/tuning (ADR 0018).
-The server resolves the home path and symlink, confirms that the destination is
-SOPS-encrypted, and invokes `sops decrypt --extract` for exactly that path on every
-Pi spawn. The captured value goes directly into that child's `DEEPINFRA_API_KEY`
-environment variable. It is never a command argument, file, event, log or cached
+`PI_SOPS_FILE` is `~/.config/sops/user-secrets.yaml`; each `PI_PROVIDERS` entry's key
+variable (`DEEPINFRA_API_KEY`, `FIREWORKS_API_KEY`) is also its single object-key path.
+All live in crates/tuning (ADR 0018). The server resolves the home path and symlink,
+confirms that the destination is SOPS-encrypted, and invokes `sops decrypt --extract`
+for exactly one path per provider on every Pi spawn. The chat's own provider key is
+required; the other provider's key is passed when it can be read, so both work in one
+child. Each captured value goes directly into that child's environment variable of the
+same name. It is never a command argument, file, event, log or cached
 server value. The driver receives no knowledge of the SOPS layout.
 
 The decryption helper follows the existing SOPS runner's bounded process convention,

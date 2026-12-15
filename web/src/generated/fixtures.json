@@ -241,6 +241,15 @@
           ],
           "label": "dsf",
           "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214"
+        },
+        {
+          "agent": "pi",
+          "efforts": [
+            "medium",
+            "high"
+          ],
+          "label": "dsf-fw",
+          "model": "accounts/fireworks/models/deepseek-v4p1-flash-1214"
         }
       ],
       "projects": [

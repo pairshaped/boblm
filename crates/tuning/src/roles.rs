@@ -69,6 +69,7 @@ pub enum AccountKind {
     OpenAiApi,
     ClaudeApi,
     DeepSeek,
+    Fireworks,
 }
 
 impl AccountKind {
@@ -79,6 +80,7 @@ impl AccountKind {
             Self::OpenAiApi => "openai-api",
             Self::ClaudeApi => "claude-api",
             Self::DeepSeek => "deepseek",
+            Self::Fireworks => "fireworks",
         }
     }
 
@@ -89,6 +91,7 @@ impl AccountKind {
             Self::OpenAiApi => "OpenAI API credit",
             Self::ClaudeApi => "Claude API credit",
             Self::DeepSeek => "DeepSeek",
+            Self::Fireworks => "Fireworks",
         }
     }
 }
@@ -107,6 +110,7 @@ pub enum StepId {
     ReviewerClaudeApi,
     ReviewerClaudePlan,
     ReviewerDeepSeek,
+    ReviewerFireworks,
     PlannerClaude,
 }
 
@@ -122,6 +126,7 @@ impl StepId {
             "reviewer-openai-api" => Some(Self::ReviewerOpenAiApi),
             "reviewer-codex-plan" => Some(Self::ReviewerCodexPlan),
             "reviewer-deepseek" => Some(Self::ReviewerDeepSeek),
+            "reviewer-fireworks" => Some(Self::ReviewerFireworks),
             "planner-claude" => Some(Self::PlannerClaude),
             _ => None,
         }
@@ -137,6 +142,7 @@ impl StepId {
                 AccountKind::ClaudePlan
             }
             Self::ImplementerDeepSeek | Self::ReviewerDeepSeek => AccountKind::DeepSeek,
+            Self::ReviewerFireworks => AccountKind::Fireworks,
             Self::ReviewerOpenAiApi => AccountKind::OpenAiApi,
         }
     }
@@ -152,6 +158,7 @@ impl StepId {
             Self::ReviewerOpenAiApi => "reviewer-openai-api",
             Self::ReviewerCodexPlan => "reviewer-codex-plan",
             Self::ReviewerDeepSeek => "reviewer-deepseek",
+            Self::ReviewerFireworks => "reviewer-fireworks",
             Self::PlannerClaude => "planner-claude",
         }
     }
@@ -165,6 +172,7 @@ impl StepId {
             Self::ReviewerClaudeApi => "Claude API credit",
             Self::ReviewerOpenAiApi => "OpenAI API credit",
             Self::ReviewerDeepSeek => "DeepSeek fallback",
+            Self::ReviewerFireworks => "DeepSeek on Fireworks",
             Self::PlannerClaude => "Claude plan allowance",
         }
     }
@@ -185,6 +193,7 @@ impl StepId {
                 | Self::ReviewerClaudeApi
                 | Self::ReviewerClaudePlan
                 | Self::ReviewerDeepSeek
+                | Self::ReviewerFireworks
                 | Self::PlannerClaude
         )
     }
@@ -217,7 +226,7 @@ pub const IMPLEMENTER_STEPS: &[RoleStep] = &[
     },
 ];
 
-/// Ordered reviewer models and accounts. Luna on the Codex plan, Haiku on a Claude plan and DeepSeek on DeepInfra follow the API steps.
+/// Ordered reviewer models and accounts. This array is the only place the order lives: the resolver walks it front to back and nothing else depends on a step's position. To reorder, edit it and `reviewer_steps_keep_the_intended_order`.
 pub const REVIEWER_STEPS: &[RoleStep] = &[
     RoleStep {
         id: StepId::ReviewerOpenAiApi,
@@ -241,18 +250,25 @@ pub const REVIEWER_STEPS: &[RoleStep] = &[
         account: AccountKind::CodexPlan,
     },
     RoleStep {
-        id: StepId::ReviewerClaudePlan,
-        model: MODEL_HAIKU,
-        simple_effort: ROLE_REVIEWER_HAIKU_EFFORT,
-        hard_effort: ROLE_REVIEWER_HAIKU_EFFORT,
-        account: AccountKind::ClaudePlan,
-    },
-    RoleStep {
         id: StepId::ReviewerDeepSeek,
         model: MODEL_DEEPSEEK_V41_FLASH,
         simple_effort: ROLE_REVIEWER_DEEPSEEK_EFFORT,
         hard_effort: ROLE_REVIEWER_DEEPSEEK_EFFORT,
         account: AccountKind::DeepSeek,
+    },
+    RoleStep {
+        id: StepId::ReviewerFireworks,
+        model: MODEL_DEEPSEEK_V41_FLASH_FIREWORKS,
+        simple_effort: ROLE_REVIEWER_DEEPSEEK_FIREWORKS_EFFORT,
+        hard_effort: ROLE_REVIEWER_DEEPSEEK_FIREWORKS_EFFORT,
+        account: AccountKind::Fireworks,
+    },
+    RoleStep {
+        id: StepId::ReviewerClaudePlan,
+        model: MODEL_HAIKU,
+        simple_effort: ROLE_REVIEWER_HAIKU_EFFORT,
+        hard_effort: ROLE_REVIEWER_HAIKU_EFFORT,
+        account: AccountKind::ClaudePlan,
     },
 ];
 
@@ -292,10 +308,11 @@ pub enum ProviderGroup {
     HaikuApiA,
     HaikuApiB,
     DsfApi,
+    DsfFireworks,
 }
 
 impl ProviderGroup {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::CodexPlan,
         Self::ClaudePlanA,
         Self::ClaudePlanB,
@@ -303,6 +320,7 @@ impl ProviderGroup {
         Self::HaikuApiA,
         Self::HaikuApiB,
         Self::DsfApi,
+        Self::DsfFireworks,
     ];
 
     pub fn account(self) -> AccountKind {
@@ -312,6 +330,7 @@ impl ProviderGroup {
             Self::LunaApi => AccountKind::OpenAiApi,
             Self::HaikuApiA | Self::HaikuApiB => AccountKind::ClaudeApi,
             Self::DsfApi => AccountKind::DeepSeek,
+            Self::DsfFireworks => AccountKind::Fireworks,
         }
     }
 
@@ -324,6 +343,7 @@ impl ProviderGroup {
             Self::HaikuApiA => "Haiku API account A",
             Self::HaikuApiB => "Haiku API account B",
             Self::DsfApi => "The DSF API group",
+            Self::DsfFireworks => "The DSF Fireworks group",
         }
     }
 
@@ -334,6 +354,7 @@ impl ProviderGroup {
             Self::LunaApi => OPENAI_API_MAX_ACTIVE_REVIEWERS,
             Self::HaikuApiA | Self::HaikuApiB => MAX_OPEN_HAIKU_API_AGENTS,
             Self::DsfApi => MAX_OPEN_DSF_API_AGENTS,
+            Self::DsfFireworks => MAX_OPEN_DSF_FIREWORKS_AGENTS,
         }
     }
 }
@@ -615,6 +636,12 @@ pub fn is_provider_exhaustion(text: &str) -> bool {
         "status 402",
         "402 status code",
         "http 402",
+        // Fireworks pauses requests at its monthly spend limit or with no credits. Its docs
+        // do not quote the error text, so these phrases are unconfirmed against a live 402.
+        "spend limit",
+        "spending limit",
+        "account is suspended",
+        "account suspended",
     ]
     .iter()
     .any(|needle| text.contains(needle))
@@ -879,21 +906,21 @@ fn resolve_core(
             .iter()
             .find(|reading| reading.account == step.account);
         let reason = match step.id {
-            StepId::ImplementerCodexPlan | StepId::ImplementerClaude | StepId::PlannerClaude => {
-                weekly_plan_reason(step.account, reading, now, None)
-            }
-            StepId::ReviewerCodexPlan | StepId::ReviewerClaudePlan => weekly_plan_reason(
+            StepId::ImplementerCodexPlan
+            | StepId::ImplementerClaude
+            | StepId::PlannerClaude
+            | StepId::ReviewerCodexPlan => weekly_plan_reason(step.account, reading, now, None),
+            StepId::ReviewerClaudePlan => weekly_plan_reason(
                 step.account,
                 reading,
                 now,
-                Some(ROLE_REVIEWER_PLAN_MAX_WEEKLY_PERCENT),
+                Some(ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT),
             ),
             // Kept only to read old receipts; no role chain contains them.
             StepId::ImplementerCodexCredits | StepId::ImplementerDeepSeek => continue,
-            StepId::ReviewerDeepSeek => Ok(format!(
-                "{} is the last step and has no allowance window.",
-                step.id.label()
-            )),
+            StepId::ReviewerDeepSeek | StepId::ReviewerFireworks => {
+                Ok(format!("{} has no allowance window.", step.id.label()))
+            }
             StepId::ReviewerOpenAiApi => headroom.reason(),
             StepId::ReviewerClaudeApi => {
                 Ok("Claude API credit has no active quota or billing exhaustion mark.".into())
@@ -1289,13 +1316,7 @@ mod tests {
             ),
             (
                 Role::Reviewer,
-                vec![
-                    StepId::ReviewerOpenAiApi,
-                    StepId::ReviewerClaudeApi,
-                    StepId::ReviewerCodexPlan,
-                    StepId::ReviewerClaudePlan,
-                    StepId::ReviewerDeepSeek,
-                ],
+                REVIEWER_STEPS.iter().map(|step| step.id).collect(),
             ),
         ] {
             assert_eq!(
@@ -1613,162 +1634,171 @@ mod tests {
     }
 
     #[test]
-    fn reviewers_use_a_claude_plan_only_after_the_apis_and_before_deepseek() {
-        let now = 1000;
-        let api = [StepId::ReviewerOpenAiApi, StepId::ReviewerClaudeApi];
-        let all = [
-            StepId::ReviewerOpenAiApi,
-            StepId::ReviewerClaudeApi,
-            StepId::ReviewerCodexPlan,
-            StepId::ReviewerClaudePlan,
-            StepId::ReviewerDeepSeek,
-        ];
-        let mut marks: Vec<_> = api
-            .iter()
-            .map(|&step| ExhaustedStep {
-                step,
-                until: now + 100,
-            })
-            .collect();
-        marks.push(ExhaustedStep {
-            step: StepId::ReviewerDeepSeek,
-            until: now + 100,
-        });
-        // Marks are applied as the two API steps first, then DeepSeek, so index n selects them.
-        let selected = |n: usize, deepseek: bool| -> Vec<ExhaustedStep> {
-            let mut chosen: Vec<_> = marks[..n].to_vec();
-            if deepseek {
-                chosen.push(marks[2]);
-            }
-            chosen
-        };
-        for (used, plan_ok) in [
-            (None, true),
-            (Some(0.0), true),
-            (Some(79.9), true),
-            (Some(80.0), false),
-            (Some(99.0), false),
-            (Some(100.0), false),
+    fn fireworks_billing_text_counts_as_exhaustion_but_a_windowed_limit_does_not() {
+        for text in [
+            "402 Payment Required: your Fireworks credits are exhausted",
+            "Account is suspended: monthly spend limit reached",
+            "You have reached your spending limit",
         ] {
-            let readings = [
-                reading(AccountKind::CodexPlan, used, Some(now + 100)),
-                reading(AccountKind::ClaudePlan, used, Some(now + 100)),
-            ];
-            for n in 0..=api.len() {
-                for (codex, openai) in [(true, true), (false, true), (true, false), (false, false)]
-                {
-                    let outcome = resolve_with(
-                        Role::Reviewer,
-                        Difficulty::Simple,
-                        &readings,
-                        &selected(n, true),
-                        ApiHeadroom::default(),
-                        now,
-                        (StepId::configured, codex, openai),
-                    );
-                    match outcome {
-                        RouteOutcome::Chosen(route) => {
-                            assert_ne!(route.account, AccountKind::CodexPlan);
-                            assert_eq!(route.account, route.step.account());
-                            if route.account == AccountKind::ClaudePlan {
-                                assert_eq!(route.step, StepId::ReviewerClaudePlan);
-                                assert_eq!(n, api.len());
-                                assert!(plan_ok);
-                                assert_eq!(route.model, MODEL_HAIKU);
-                                assert_eq!(route.effort, ROLE_REVIEWER_HAIKU_EFFORT);
-                            }
-                        }
-                        RouteOutcome::Exhausted(rejections) => {
-                            assert_eq!(n, api.len());
-                            assert!(!plan_ok);
-                            assert_eq!(rejections.iter().map(|r| r.step).collect::<Vec<_>>(), all);
-                            let plan = &rejections[3].reason;
-                            if used.is_some_and(|used| used < 100.0) {
-                                assert!(plan.contains("80% a plan reviewer may use"), "{plan}");
-                            }
-                        }
-                    }
-                }
-            }
+            assert!(is_provider_exhaustion(text), "{text}");
         }
-        // Without the DeepSeek mark, the last step takes over once everything else fails.
-        let readings = [reading(
-            AccountKind::ClaudePlan,
-            Some(95.0),
-            Some(now + 100),
-        )];
-        let RouteOutcome::Chosen(route) = resolve_with(
-            Role::Reviewer,
-            Difficulty::Simple,
-            &readings,
-            &selected(2, false),
-            ApiHeadroom::default(),
-            now,
-            (StepId::configured, false, false),
-        ) else {
-            panic!()
-        };
-        assert_eq!(route.step, StepId::ReviewerDeepSeek);
-        assert_eq!(route.model, MODEL_DEEPSEEK_V41_FLASH);
-        assert_eq!(route.effort, ROLE_REVIEWER_DEEPSEEK_EFFORT);
-        assert_eq!(route.account, AccountKind::DeepSeek);
-        assert!(IMPLEMENTER_STEPS.iter().all(|step| {
-            step.account != AccountKind::DeepSeek && step.model != MODEL_GPT_6_LUNA
-        }));
+        assert!(!is_provider_exhaustion(
+            "429 rate limit: 600 requests per minute spend limit"
+        ));
+    }
+
+    /// The one test that pins the reviewer order. To reorder, edit `REVIEWER_STEPS` and this list.
+    #[test]
+    fn reviewer_steps_keep_the_intended_order() {
+        assert_eq!(
+            REVIEWER_STEPS
+                .iter()
+                .map(|step| step.id)
+                .collect::<Vec<_>>(),
+            [
+                StepId::ReviewerOpenAiApi,
+                StepId::ReviewerClaudeApi,
+                StepId::ReviewerCodexPlan,
+                StepId::ReviewerDeepSeek,
+                StepId::ReviewerFireworks,
+                StepId::ReviewerClaudePlan,
+            ]
+        );
+    }
+
+    #[test]
+    fn reviewer_step_identities_models_and_implementer_exclusions() {
         for (text, step) in [
             ("reviewer-claude-plan", StepId::ReviewerClaudePlan),
             ("reviewer-codex-plan", StepId::ReviewerCodexPlan),
             ("reviewer-deepseek", StepId::ReviewerDeepSeek),
+            ("reviewer-fireworks", StepId::ReviewerFireworks),
         ] {
             assert_eq!(StepId::parse(text), Some(step));
             assert_eq!(step.as_str(), text);
         }
         assert!(!StepId::ReviewerCodexPlan.configured(), "Luna is parked");
         assert!(StepId::ReviewerDeepSeek.configured());
+        assert!(StepId::ReviewerFireworks.configured());
+        let step = |id| REVIEWER_STEPS.iter().find(|step| step.id == id).unwrap();
+        let deepseek = step(StepId::ReviewerDeepSeek);
+        assert_eq!(deepseek.model, MODEL_DEEPSEEK_V41_FLASH);
+        assert_eq!(deepseek.hard_effort, ROLE_REVIEWER_DEEPSEEK_EFFORT);
+        assert_eq!(deepseek.account, AccountKind::DeepSeek);
+        let fireworks = step(StepId::ReviewerFireworks);
+        assert_eq!(fireworks.model, MODEL_DEEPSEEK_V41_FLASH_FIREWORKS);
+        assert_eq!(
+            fireworks.hard_effort,
+            ROLE_REVIEWER_DEEPSEEK_FIREWORKS_EFFORT
+        );
+        assert_eq!(fireworks.account, AccountKind::Fireworks);
+        assert!(IMPLEMENTER_STEPS.iter().all(|step| {
+            step.account != AccountKind::DeepSeek
+                && step.account != AccountKind::Fireworks
+                && step.model != MODEL_GPT_6_LUNA
+        }));
+    }
+
+    fn mark(step: StepId, now: i64) -> ExhaustedStep {
+        ExhaustedStep {
+            step,
+            until: now + 100,
+        }
+    }
+
+    /// Marks for every reviewer step before `step` in `REVIEWER_STEPS`.
+    fn marks_before(step: StepId, now: i64) -> Vec<ExhaustedStep> {
+        REVIEWER_STEPS
+            .iter()
+            .take_while(|candidate| candidate.id != step)
+            .map(|candidate| mark(candidate.id, now))
+            .collect()
+    }
+
+    /// The reviewer step right after `step` in `REVIEWER_STEPS`.
+    fn step_after(step: StepId) -> StepId {
+        let position = REVIEWER_STEPS.iter().position(|s| s.id == step).unwrap();
+        REVIEWER_STEPS[position + 1].id
+    }
+
+    fn route_reviewer(
+        readings: &[AccountReading],
+        marks: &[ExhaustedStep],
+        codex_enabled: bool,
+        now: i64,
+    ) -> RouteOutcome {
+        resolve_with(
+            Role::Reviewer,
+            Difficulty::Simple,
+            readings,
+            marks,
+            ApiHeadroom::default(),
+            now,
+            (all_configured, codex_enabled, true),
+        )
     }
 
     #[test]
-    fn the_codex_plan_reviewer_comes_before_the_claude_plan_and_honors_the_ceiling() {
+    fn each_reviewer_step_takes_over_when_the_steps_before_it_are_exhausted() {
         let now = 1000;
-        let api_marks = [
-            ExhaustedStep {
-                step: StepId::ReviewerOpenAiApi,
-                until: now + 100,
-            },
-            ExhaustedStep {
-                step: StepId::ReviewerClaudeApi,
-                until: now + 100,
-            },
-        ];
-        let route = |codex_used: f64, codex_enabled: bool| {
+        for (index, step) in REVIEWER_STEPS.iter().enumerate() {
+            let RouteOutcome::Chosen(route) =
+                route_reviewer(&[], &marks_before(step.id, now), true, now)
+            else {
+                panic!("{:?} should take over", step.id);
+            };
+            assert_eq!(route.step, step.id, "step {index}");
+            assert_eq!(route.model, step.model);
+            assert_eq!(route.effort, step.hard_effort);
+            assert_eq!(route.account, step.account);
+        }
+        let all: Vec<_> = REVIEWER_STEPS.iter().map(|s| mark(s.id, now)).collect();
+        let RouteOutcome::Exhausted(rejections) = route_reviewer(&[], &all, true, now) else {
+            panic!("nothing is left");
+        };
+        assert_eq!(rejections.len(), REVIEWER_STEPS.len());
+    }
+
+    #[test]
+    fn a_fireworks_mark_never_blocks_deepinfra_and_a_deepinfra_mark_sends_work_on() {
+        let now = 1000;
+        let mut marks = marks_before(StepId::ReviewerDeepSeek, now);
+        marks.push(mark(StepId::ReviewerFireworks, now));
+        let RouteOutcome::Chosen(route) = route_reviewer(&[], &marks, true, now) else {
+            panic!()
+        };
+        assert_eq!(route.step, StepId::ReviewerDeepSeek);
+        let mut marks = marks_before(StepId::ReviewerDeepSeek, now);
+        marks.push(mark(StepId::ReviewerDeepSeek, now));
+        let RouteOutcome::Chosen(route) = route_reviewer(&[], &marks, true, now) else {
+            panic!()
+        };
+        assert_eq!(route.step, step_after(StepId::ReviewerDeepSeek));
+    }
+
+    #[test]
+    fn the_codex_plan_reviewer_has_no_reviewer_ceiling_and_obeys_its_flag() {
+        let now = 1000;
+        let marks = marks_before(StepId::ReviewerCodexPlan, now);
+        let at = |used: f64, codex: bool| {
             let readings = [
-                reading(AccountKind::CodexPlan, Some(codex_used), Some(now + 100)),
+                reading(AccountKind::CodexPlan, Some(used), Some(now + 100)),
                 reading(AccountKind::ClaudePlan, Some(10.0), Some(now + 100)),
             ];
-            let RouteOutcome::Chosen(route) = resolve_with(
-                Role::Reviewer,
-                Difficulty::Simple,
-                &readings,
-                &api_marks,
-                ApiHeadroom::default(),
-                now,
-                (all_configured, codex_enabled, true),
-            ) else {
+            let RouteOutcome::Chosen(route) = route_reviewer(&readings, &marks, codex, now) else {
                 panic!()
             };
             route
         };
-        let codex = route(10.0, true);
-        assert_eq!(codex.step, StepId::ReviewerCodexPlan);
-        assert_eq!(codex.model, MODEL_GPT_6_LUNA);
-        assert_eq!(codex.effort, ROLE_REVIEWER_LUNA_EFFORT);
-        assert_eq!(codex.account, AccountKind::CodexPlan);
-        assert_eq!(route(79.9, true).step, StepId::ReviewerCodexPlan);
-        let over = route(80.0, true);
-        assert_eq!(over.step, StepId::ReviewerClaudePlan);
-        assert!(over.reason.contains("80% a plan reviewer may use"));
-        let off = route(10.0, false);
-        assert_eq!(off.step, StepId::ReviewerClaudePlan);
+        for used in [10.0, 80.0, 99.9] {
+            let route = at(used, true);
+            assert_eq!(route.step, StepId::ReviewerCodexPlan, "{used}");
+            assert_eq!(route.model, MODEL_GPT_6_LUNA);
+            assert_eq!(route.effort, ROLE_REVIEWER_LUNA_EFFORT);
+        }
+        assert_eq!(at(100.0, true).step, step_after(StepId::ReviewerCodexPlan));
+        let off = at(10.0, false);
+        assert_eq!(off.step, step_after(StepId::ReviewerCodexPlan));
         assert!(
             off.reason
                 .contains("disabled by CODEX_PLAN_ROUTING_ENABLED")
@@ -1778,47 +1808,50 @@ mod tests {
     }
 
     #[test]
-    fn the_80_percent_ceiling_skips_a_plan_for_reviewers_but_not_implementers() {
+    fn the_claude_plan_reviewer_stops_at_its_ceiling_but_implementers_do_not() {
         let now = 1000;
+        let marks = marks_before(StepId::ReviewerClaudePlan, now);
+        let claude_at = |used: f64| {
+            let readings = [reading(
+                AccountKind::ClaudePlan,
+                Some(used),
+                Some(now + 100),
+            )];
+            route_reviewer(&readings, &marks, true, now)
+        };
+        for used in [0.0, ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT - 0.1] {
+            let RouteOutcome::Chosen(route) = claude_at(used) else {
+                panic!("{used}")
+            };
+            assert_eq!(route.step, StepId::ReviewerClaudePlan);
+            assert_eq!(route.model, MODEL_HAIKU);
+            assert_eq!(route.effort, ROLE_REVIEWER_HAIKU_EFFORT);
+        }
+        let RouteOutcome::Exhausted(rejections) =
+            claude_at(ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT)
+        else {
+            panic!()
+        };
+        assert_eq!(rejections.len(), REVIEWER_STEPS.len());
+        let plan = rejections
+            .iter()
+            .find(|r| r.step == StepId::ReviewerClaudePlan)
+            .unwrap();
+        assert!(
+            plan.reason.contains("80% a plan reviewer may use"),
+            "{}",
+            plan.reason
+        );
         let readings = [reading(
             AccountKind::ClaudePlan,
             Some(85.0),
             Some(now + 100),
         )];
-        let marks = [
-            ExhaustedStep {
-                step: StepId::ReviewerOpenAiApi,
-                until: now + 100,
-            },
-            ExhaustedStep {
-                step: StepId::ReviewerClaudeApi,
-                until: now + 100,
-            },
-            ExhaustedStep {
-                step: StepId::ReviewerDeepSeek,
-                until: now + 100,
-            },
-        ];
-        let RouteOutcome::Exhausted(rejections) = resolve_with(
-            Role::Reviewer,
-            Difficulty::Simple,
-            &readings,
-            &marks,
-            ApiHeadroom::default(),
-            now,
-            (StepId::configured, true, true),
-        ) else {
-            panic!()
-        };
-        assert_eq!(rejections.len(), REVIEWER_STEPS.len());
         let RouteOutcome::Chosen(route) = resolve_with(
             Role::Implementer,
             Difficulty::Simple,
             &readings,
-            &[ExhaustedStep {
-                step: StepId::ImplementerCodexPlan,
-                until: now + 100,
-            }],
+            &[mark(StepId::ImplementerCodexPlan, now)],
             ApiHeadroom::default(),
             now,
             (StepId::configured, true, true),
@@ -1829,70 +1862,46 @@ mod tests {
     }
 
     #[test]
-    fn plan_reviewer_prefers_the_api_and_respects_the_plan_cap_and_cutoff() {
+    fn full_provider_groups_skip_their_reviewer_step_with_a_cap_reason() {
         let now = 1000;
-        let plan_marks = [
-            ExhaustedStep {
-                step: StepId::ReviewerOpenAiApi,
-                until: now + 100,
-            },
-            ExhaustedStep {
-                step: StepId::ReviewerClaudeApi,
-                until: now + 100,
-            },
-        ];
         let mut counts = ProviderCounts {
             enabled_plan: [true; 2],
             enabled_api: [true; 2],
             ..Default::default()
         };
+        counts.open[ProviderGroup::DsfApi as usize] = MAX_OPEN_DSF_API_AGENTS;
+        let marks = marks_before(StepId::ReviewerDeepSeek, now);
         let RouteOutcome::Chosen(route) = resolve_with_groups(
             Role::Reviewer,
             Difficulty::Simple,
             &[],
-            &plan_marks[..1],
+            &marks,
             ApiHeadroom::default(),
             now,
             counts,
         ) else {
             panic!()
         };
-        assert_eq!(route.step, StepId::ReviewerClaudeApi);
-        let RouteOutcome::Chosen(route) = resolve_with_groups(
-            Role::Reviewer,
-            Difficulty::Simple,
-            &[],
-            &plan_marks,
-            ApiHeadroom::default(),
-            now,
-            counts,
-        ) else {
-            panic!()
-        };
-        assert_eq!(route.step, StepId::ReviewerClaudePlan);
-        // Plan reviewers count toward the normal plan cap like any other plan chat; DeepSeek
-        // then takes the review, and a full DSF group leaves one reason per step.
+        assert_eq!(route.step, step_after(StepId::ReviewerDeepSeek));
         for group in [ProviderGroup::ClaudePlanA, ProviderGroup::ClaudePlanB] {
             counts.open[group as usize] = group.cap();
         }
-        let RouteOutcome::Chosen(route) = resolve_with_groups(
-            Role::Reviewer,
-            Difficulty::Simple,
-            &[],
-            &plan_marks,
-            ApiHeadroom::default(),
-            now,
-            counts,
-        ) else {
-            panic!()
-        };
-        assert_eq!(route.step, StepId::ReviewerDeepSeek);
-        counts.open[ProviderGroup::DsfApi as usize] = MAX_OPEN_DSF_API_AGENTS;
+        counts.open[ProviderGroup::DsfFireworks as usize] = MAX_OPEN_DSF_FIREWORKS_AGENTS;
+        let all: Vec<_> = REVIEWER_STEPS
+            .iter()
+            .filter(|s| {
+                !matches!(
+                    s.account,
+                    AccountKind::DeepSeek | AccountKind::Fireworks | AccountKind::ClaudePlan
+                )
+            })
+            .map(|s| mark(s.id, now))
+            .collect();
         let RouteOutcome::Exhausted(rejections) = resolve_with_groups(
             Role::Reviewer,
             Difficulty::Simple,
             &[],
-            &plan_marks,
+            &all,
             ApiHeadroom::default(),
             now,
             counts,
@@ -1900,9 +1909,14 @@ mod tests {
             panic!()
         };
         assert_eq!(rejections.len(), REVIEWER_STEPS.len());
-        assert_eq!(rejections[4].step, StepId::ReviewerDeepSeek);
-        assert!(is_cap_reason(&rejections[4].reason));
-        assert!(is_cap_reason(&rejections[3].reason));
+        for step in [
+            StepId::ReviewerDeepSeek,
+            StepId::ReviewerFireworks,
+            StepId::ReviewerClaudePlan,
+        ] {
+            let rejection = rejections.iter().find(|r| r.step == step).unwrap();
+            assert!(is_cap_reason(&rejection.reason), "{step:?}");
+        }
     }
 
     #[test]
@@ -2218,7 +2232,7 @@ mod provider_cap_tests {
                     AccountKind::OpenAiApi => ("codex", Some(CODEX_ACCOUNT_KEY_API)),
                     AccountKind::ClaudePlan => ("claude", Some(CLAUDE_ACCOUNT_KEY_PLAN_B)),
                     AccountKind::ClaudeApi => ("claude", Some(CLAUDE_ACCOUNT_KEY_API_B)),
-                    AccountKind::DeepSeek => ("pi", None),
+                    AccountKind::DeepSeek | AccountKind::Fireworks => ("pi", None),
                 };
                 assert_eq!(
                     provider_group(agent, step.model, key).unwrap().account(),
@@ -2251,6 +2265,12 @@ mod provider_cap_tests {
                 MODEL_HAIKU,
                 Some(CLAUDE_ACCOUNT_KEY_API_B),
                 Some(ProviderGroup::HaikuApiB),
+            ),
+            (
+                "pi",
+                MODEL_DEEPSEEK_V41_FLASH_FIREWORKS,
+                None,
+                Some(ProviderGroup::DsfFireworks),
             ),
             ("pi", "another-model", None, None),
             (

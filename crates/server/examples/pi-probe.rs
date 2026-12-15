@@ -40,6 +40,7 @@ async fn events(s: &mut PiSession, until_tool: bool) -> io::Result<()> {
                     println!("usage {}", u);
                 }
                 for b in message["content"].as_array().into_iter().flatten() {
+                    println!("block {}", b["type"]);
                     if b["type"] == "text" {
                         println!("answer {}", b["text"].as_str().unwrap_or(""));
                     }
@@ -102,9 +103,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut command = Command::new(boblm_tuning::PI_BINARY);
     let limit = root.join("limit.mjs");
+    // PI_PROBE_MAX_TOKENS raises the 128-token output cap, for checks that need reasoning room.
+    let max_tokens: u32 = std::env::var("PI_PROBE_MAX_TOKENS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(128);
     std::fs::write(
         &limit,
-        r#"export default pi => { let calls = 0; pi.on('before_provider_request', event => { if (++calls > 2) throw new Error('The probe permits at most two provider calls per process.'); return {...event.payload, max_tokens:128}; }); };"#,
+        format!(
+            "export default pi => {{ let calls = 0; pi.on('before_provider_request', event => {{ if (++calls > 2) throw new Error('The probe permits at most two provider calls per process.'); return {{...event.payload, max_tokens:{max_tokens}}}; }}); }};"
+        ),
     )?;
     command.arg("--extension").arg(limit);
 
@@ -115,12 +123,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         command.arg("--no-tools");
     }
+    // PI_PROBE_MODEL picks another catalog model, such as the Fireworks one, for one check.
+    let model = std::env::var("PI_PROBE_MODEL").unwrap_or_else(|_| MODEL.to_owned());
     let spawned = boblm_server::pi::spawn(
         command,
         &work,
         &state,
         resume.as_deref(),
-        MODEL,
+        &model,
         Some(boblm_tuning::PI_DEFAULT_EFFORT),
         (mode == "tools").then_some(McpEndpoint {
             url: &url,

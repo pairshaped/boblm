@@ -29,8 +29,9 @@ pub struct PiOptions<'a> {
     pub resume: Option<&'a str>,
     pub model: &'a str,
     pub effort: Option<&'a str>,
-    /// Extracted by the server, placed only in the child environment.
-    pub api_key: &'a str,
+    /// Provider keys as (environment variable, key), extracted by the server and placed only in
+    /// the child environment. Include every provider key that is available so either works.
+    pub api_keys: &'a [(&'a str, &'a str)],
     pub mcp: Option<McpEndpoint<'a>>,
 }
 pub struct McpEndpoint<'a> {
@@ -70,6 +71,12 @@ impl PiSession {
             command.arg("--session").arg(path);
         }
         check_project_settings(options.cwd)?;
+        let provider = boblm_tuning::pi_provider(options.model).ok_or_else(|| {
+            io::Error::other(format!(
+                "Pi has no provider for the model {}. Choose a model from the BobLM catalog.",
+                options.model
+            ))
+        })?;
         std::fs::create_dir_all(options.state_dir).map_err(|e| io::Error::other(format!("Pi could not create its state directory {}: {e}. Check the directory's permissions.",options.state_dir.display())))?;
         // Provider SDK retries are separate from Pi's automatic turn retries.
         std::fs::write(
@@ -99,7 +106,7 @@ impl PiSession {
                 "--no-skills",
                 "--no-prompt-templates",
                 "--provider",
-                boblm_tuning::PI_PROVIDER,
+                provider.id,
                 "--model",
                 options.model,
                 "--append-system-prompt",
@@ -107,24 +114,27 @@ impl PiSession {
             ])
             .arg("--session-dir")
             .arg(options.state_dir.join("sessions"))
-            .env("PI_CODING_AGENT_DIR", options.state_dir)
-            .env(boblm_tuning::PI_PROVIDER_API_KEY_ENV, options.api_key);
+            .env("PI_CODING_AGENT_DIR", options.state_dir);
+        for (name, key) in options.api_keys {
+            command.env(name, key);
+        }
         // A private, credential-free catalog keeps Pi's bundled model list from selecting retired IDs.
-        let models: Vec<Value> = boblm_tuning::MODELS.iter().filter(|m| m.agent == "pi").map(|m| json!({
-            "id": m.id, "name": m.id, "reasoning": true, "input": ["text", "image"],
-            "contextWindow": boblm_tuning::PI_MODEL_CONTEXT_WINDOW,
-            "maxTokens": boblm_tuning::PI_MODEL_MAX_TOKENS,
-            "cost": {"input": boblm_tuning::PI_MODEL_COST_INPUT, "output": boblm_tuning::PI_MODEL_COST_OUTPUT, "cacheRead": boblm_tuning::PI_MODEL_COST_CACHE_READ, "cacheWrite": 0}
-        })).collect();
+        // Pi 1.x reads a bare name as a literal key; `$NAME` interpolates the child's environment.
+        let providers: serde_json::Map<String, Value> = boblm_tuning::PI_PROVIDERS.iter().map(|p| (p.id.to_owned(), json!({
+            "api": boblm_tuning::PI_PROVIDER_API, "apiKey": format!("${}", p.api_key_env), "baseUrl": p.base_url,
+            // Both providers reject the developer role and max_completion_tokens that Pi
+            // otherwise sends to reasoning models on this protocol.
+            "compat": {"supportsDeveloperRole": false, "maxTokensField": "max_tokens", "thinkingFormat": p.thinking_format},
+            "models": [{
+                "id": p.model, "name": p.model, "reasoning": true, "input": ["text", "image"],
+                "contextWindow": boblm_tuning::PI_MODEL_CONTEXT_WINDOW,
+                "maxTokens": boblm_tuning::PI_MODEL_MAX_TOKENS,
+                "cost": {"input": p.cost_input, "output": p.cost_output, "cacheRead": p.cost_cache_read, "cacheWrite": 0}
+            }]
+        }))).collect();
         std::fs::write(
             options.state_dir.join("models.json"),
-            serde_json::to_vec(&json!({"providers": {
-                boblm_tuning::PI_PROVIDER: {"api": boblm_tuning::PI_PROVIDER_API, "apiKey": boblm_tuning::PI_PROVIDER_API_KEY_ENV, "baseUrl": boblm_tuning::PI_PROVIDER_BASE_URL,
-                    // DeepInfra rejects the developer role and max_completion_tokens that Pi
-                    // otherwise sends to reasoning models on this protocol.
-                    "compat": {"supportsDeveloperRole": false, "maxTokensField": "max_tokens", "thinkingFormat": boblm_tuning::PI_PROVIDER_COMPAT_THINKING_FORMAT},
-                    "models": models}
-            }}))?,
+            serde_json::to_vec(&json!({ "providers": providers }))?,
         )?;
         let extension = if let Some(mcp) = &options.mcp {
             let dir = tempfile::Builder::new()
@@ -168,7 +178,11 @@ impl PiSession {
         let (tx, events) = mpsc::channel(boblm_tuning::EVENT_CHANNEL_CAPACITY);
         let injector = tx.downgrade();
         // These copies exist only for this process lifetime, to scrub accidental echoes from Pi.
-        let mut scrub = vec![options.api_key.to_owned()];
+        let mut scrub: Vec<String> = options
+            .api_keys
+            .iter()
+            .map(|(_, key)| (*key).to_owned())
+            .collect();
         if let Some(mcp) = &options.mcp {
             scrub.push(mcp.token.to_owned());
         }
@@ -271,13 +285,15 @@ impl PiSession {
     }
 
     pub async fn configure(&self, model: &str, effort: Option<&str>) -> io::Result<()> {
+        let provider = boblm_tuning::pi_provider(model).ok_or_else(|| {
+            io::Error::other(format!(
+                "Pi has no provider for the model {model}. Choose a model from the BobLM catalog."
+            ))
+        })?;
         let selected = self
-            .control(
-                "set_model",
-                json!({"provider":boblm_tuning::PI_PROVIDER,"modelId":model}),
-            )
+            .control("set_model", json!({"provider":provider.id,"modelId":model}))
             .await?;
-        if selected["id"] != model || selected["provider"] != boblm_tuning::PI_PROVIDER {
+        if selected["id"] != model || selected["provider"] != provider.id {
             return Err(io::Error::other(
                 "Pi selected a different model than requested. Check the Pi model catalog before sending another message.",
             ));
