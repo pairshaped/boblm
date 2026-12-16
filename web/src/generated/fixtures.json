@@ -234,6 +234,21 @@
           "model": "haiku"
         },
         {
+          "agent": "codex",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "label": "luna",
+          "model": "gpt-6-luna",
+          "speeds": [
+            "priority"
+          ]
+        },
+        {
           "agent": "pi",
           "efforts": [
             "medium",

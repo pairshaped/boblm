@@ -187,8 +187,12 @@ pub const CODEX_KILL_TRACE_OUTPUT_OPTION: &str = "-o";
 pub const CODEX_KILL_TRACE_PROGRAM: &str = "strace";
 /// Codex feature flags boblm turns off so native multi-agent tools stay unavailable.
 pub const CODEX_MULTI_AGENT_FEATURES: &[&str] = &["multi_agent", "multi_agent_v2"];
+/// Five-hour used percent at or above which role routing skips the Codex plan until that
+/// window resets. It sits below 100 so a review does not start with almost nothing left.
+pub const CODEX_PLAN_MAX_FIVE_HOUR_PERCENT: f64 = 95.0;
 /// Whether role routing may use the Codex plan allowance and credits; explicit choices still work.
-pub const CODEX_PLAN_ROUTING_ENABLED: bool = false;
+/// A step whose model is in `PARKED_MODELS` stays unavailable even while this is on.
+pub const CODEX_PLAN_ROUTING_ENABLED: bool = true;
 /// Time allowed for a Codex request (start a turn, steer, interrupt, compact).
 pub const CODEX_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 /// Time allowed for Codex to load and resume a thread. Long threads (rollouts near 100 MB)
@@ -432,6 +436,13 @@ pub const MODELS: &[ModelSpec] = &[
         speeds: &[],
     },
     ModelSpec {
+        id: MODEL_GPT_6_LUNA,
+        label: "luna",
+        agent: "codex",
+        efforts: CODEX_EFFORTS,
+        speeds: &["priority"],
+    },
+    ModelSpec {
         id: MODEL_DEEPSEEK_V41_FLASH,
         label: "dsf",
         agent: "pi",
@@ -493,9 +504,9 @@ pub fn pi_provider(model: &str) -> Option<&'static PiProvider> {
     PI_PROVIDERS.iter().find(|provider| provider.model == model)
 }
 
-/// Codex models taken out of service when the ChatGPT plan lapsed to free (where code may be
-/// used for training) and the OpenAI API credit ran out. No chat may be created with or
-/// switched to them. Move an entry back into `MODELS` to offer it again.
+/// Codex models out of service. The ChatGPT plan is Plus, bought for Luna reviews only, so
+/// these stay parked to keep implementers and other work off it. No chat may be created with
+/// or switched to them. Move an entry back into `MODELS` to offer it again.
 pub const PARKED_MODELS: &[ModelSpec] = &[
     ModelSpec {
         id: MODEL_GPT_6_2_SOL,
@@ -521,13 +532,6 @@ pub const PARKED_MODELS: &[ModelSpec] = &[
     ModelSpec {
         id: MODEL_GPT_6_1_TERRA,
         label: "terra",
-        agent: "codex",
-        efforts: CODEX_EFFORTS,
-        speeds: &["priority"],
-    },
-    ModelSpec {
-        id: MODEL_GPT_6_LUNA,
-        label: "luna",
         agent: "codex",
         efforts: CODEX_EFFORTS,
         speeds: &["priority"],

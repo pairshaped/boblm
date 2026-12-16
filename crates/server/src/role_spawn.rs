@@ -123,6 +123,8 @@ pub fn resolve_route(
             account,
             weekly_used_percent: usage.weekly.as_ref().map(|weekly| weekly.used_percent),
             weekly_resets_at: usage.weekly.as_ref().and_then(|weekly| weekly.resets_at),
+            five_hour_used_percent: usage.five_hour.as_ref().map(|window| window.used_percent),
+            five_hour_resets_at: usage.five_hour.as_ref().and_then(|window| window.resets_at),
         });
     }
     let now_ms = unix_millis();
@@ -179,6 +181,9 @@ pub fn resolve_route(
             .and_then(|account| account.used_percent)
             .or_else(|| plan.is_none().then_some(100.0)),
         weekly_resets_at: plan.and_then(|account| account.resets_at),
+        // Claude's five-hour window passes on its own and never moves work (ADR 0047).
+        five_hour_used_percent: None,
+        five_hour_resets_at: None,
     });
     let api = crate::claude_account::choose_api_from(store, enabled.api, now_ms / 1000)?;
     counts.unavailable_api = [api.is_none(); 2];

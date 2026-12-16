@@ -179,15 +179,10 @@ impl StepId {
 
     /// Whether the implementation for a routing step is available.
     fn configured(self) -> bool {
-        // The Codex plan reviewer runs Luna, which is out of service while it is parked.
-        if self == Self::ReviewerCodexPlan {
-            return PARKED_MODELS
-                .iter()
-                .all(|parked| parked.id != MODEL_GPT_6_LUNA);
-        }
         matches!(
             self,
             Self::ImplementerCodexPlan
+                | Self::ReviewerCodexPlan
                 | Self::ImplementerClaude
                 | Self::ReviewerOpenAiApi
                 | Self::ReviewerClaudeApi
@@ -229,6 +224,13 @@ pub const IMPLEMENTER_STEPS: &[RoleStep] = &[
 /// Ordered reviewer models and accounts. This array is the only place the order lives: the resolver walks it front to back and nothing else depends on a step's position. To reorder, edit it and `reviewer_steps_keep_the_intended_order`.
 pub const REVIEWER_STEPS: &[RoleStep] = &[
     RoleStep {
+        id: StepId::ReviewerCodexPlan,
+        model: MODEL_GPT_6_LUNA,
+        simple_effort: ROLE_REVIEWER_LUNA_EFFORT,
+        hard_effort: ROLE_REVIEWER_LUNA_EFFORT,
+        account: AccountKind::CodexPlan,
+    },
+    RoleStep {
         id: StepId::ReviewerOpenAiApi,
         model: MODEL_GPT_6_LUNA,
         simple_effort: ROLE_REVIEWER_LUNA_EFFORT,
@@ -241,13 +243,6 @@ pub const REVIEWER_STEPS: &[RoleStep] = &[
         simple_effort: ROLE_REVIEWER_HAIKU_EFFORT,
         hard_effort: ROLE_REVIEWER_HAIKU_EFFORT,
         account: AccountKind::ClaudeApi,
-    },
-    RoleStep {
-        id: StepId::ReviewerCodexPlan,
-        model: MODEL_GPT_6_LUNA,
-        simple_effort: ROLE_REVIEWER_LUNA_EFFORT,
-        hard_effort: ROLE_REVIEWER_LUNA_EFFORT,
-        account: AccountKind::CodexPlan,
     },
     RoleStep {
         id: StepId::ReviewerDeepSeek,
@@ -296,6 +291,9 @@ pub struct AccountReading {
     pub account: AccountKind,
     pub weekly_used_percent: Option<f64>,
     pub weekly_resets_at: Option<i64>,
+    /// Read only for the Codex plan, whose short window can run out while the week has room.
+    pub five_hour_used_percent: Option<f64>,
+    pub five_hour_resets_at: Option<i64>,
 }
 
 /// A provider billing account with its own open-chat and reviewer caps.
@@ -800,6 +798,16 @@ fn resolve_with(
     )
 }
 
+/// Whether a step's model is in `PARKED_MODELS`, which takes the step out of service.
+fn step_parked(id: StepId) -> bool {
+    IMPLEMENTER_STEPS
+        .iter()
+        .chain(REVIEWER_STEPS)
+        .chain(PLANNER_STEPS)
+        .filter(|step| step.id == id)
+        .any(|step| PARKED_MODELS.iter().any(|parked| parked.id == step.model))
+}
+
 /// Resolve with global provider reservations in addition to allowance and API headroom.
 pub fn resolve_with_groups(
     role: Role,
@@ -818,7 +826,7 @@ pub fn resolve_with_groups(
         headroom,
         now,
         (
-            StepId::configured,
+            |id: StepId| id.configured() && !step_parked(id),
             CODEX_PLAN_ROUTING_ENABLED,
             OPENAI_API_ROUTING_ENABLED,
             counts,
@@ -875,7 +883,10 @@ fn resolve_core(
             rejections.push(StepRejection {
                 step: step.id,
                 model: step.model,
-                reason: format!("The {} step is not configured yet.", step.id.label()),
+                reason: format!(
+                    "The {} step is not configured yet or its model is parked.",
+                    step.id.label()
+                ),
             });
             continue;
         }
@@ -906,10 +917,13 @@ fn resolve_core(
             .iter()
             .find(|reading| reading.account == step.account);
         let reason = match step.id {
-            StepId::ImplementerCodexPlan
-            | StepId::ImplementerClaude
-            | StepId::PlannerClaude
-            | StepId::ReviewerCodexPlan => weekly_plan_reason(step.account, reading, now, None),
+            StepId::ImplementerCodexPlan | StepId::ReviewerCodexPlan => {
+                codex_five_hour_check(reading, now)
+                    .and_then(|()| weekly_plan_reason(step.account, reading, now, None))
+            }
+            StepId::ImplementerClaude | StepId::PlannerClaude => {
+                weekly_plan_reason(step.account, reading, now, None)
+            }
             StepId::ReviewerClaudePlan => weekly_plan_reason(
                 step.account,
                 reading,
@@ -1016,6 +1030,25 @@ fn implementer_reset_reason(
     format!("{}; {}. {why}.", describe(chosen), describe(other))
 }
 
+/// Refuse the Codex plan while its five-hour window is at or past
+/// `CODEX_PLAN_MAX_FIVE_HOUR_PERCENT` and has not reset. Codex rejects every turn until then,
+/// so routing there would start reviewers that fail at once.
+fn codex_five_hour_check(reading: Option<&AccountReading>, now: i64) -> Result<(), String> {
+    let Some(reading) = reading else {
+        return Ok(());
+    };
+    // A reading with no reset time cannot expire, so it never blocks; the next Codex reading
+    // replaces it.
+    match (reading.five_hour_used_percent, reading.five_hour_resets_at) {
+        (Some(used), Some(reset)) if used >= CODEX_PLAN_MAX_FIVE_HOUR_PERCENT && reset > now => {
+            Err(format!(
+                "The Codex plan five-hour window is {used:.1}% used, at or past the {CODEX_PLAN_MAX_FIVE_HOUR_PERCENT}% routing allows, until it resets at Unix time {reset}."
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 fn weekly_plan_reason(
     account: AccountKind,
     reading: Option<&AccountReading>,
@@ -1111,7 +1144,7 @@ mod tests {
     }
 
     #[test]
-    fn shipped_routing_parks_codex_and_luna() {
+    fn shipped_routing_keeps_implementers_off_parked_sol() {
         let readings = [
             reading(AccountKind::CodexPlan, Some(0.0), Some(2000)),
             reading(AccountKind::ClaudePlan, Some(0.0), Some(3000)),
@@ -1137,13 +1170,16 @@ mod tests {
             ApiHeadroom::default(),
             1000,
         ) else {
-            panic!("reviewer should route to Haiku");
+            panic!("reviewer should route to Luna on the Codex plan");
         };
-        assert_eq!(route.model, MODEL_HAIKU);
-        for parked in [MODEL_GPT_6_2_SOL, MODEL_GPT_6_LUNA] {
-            assert!(MODELS.iter().all(|m| m.id != parked), "{parked} is offered");
-            assert!(PARKED_MODELS.iter().any(|m| m.id == parked));
-        }
+        assert_eq!(
+            (route.step, route.model),
+            (StepId::ReviewerCodexPlan, MODEL_GPT_6_LUNA)
+        );
+        assert!(MODELS.iter().all(|m| m.id != MODEL_GPT_6_2_SOL));
+        assert!(PARKED_MODELS.iter().any(|m| m.id == MODEL_GPT_6_2_SOL));
+        assert!(MODELS.iter().any(|m| m.id == MODEL_GPT_6_LUNA));
+        assert!(PARKED_MODELS.iter().all(|m| m.id != MODEL_GPT_6_LUNA));
     }
 
     fn reading(account: AccountKind, used: Option<f64>, reset: Option<i64>) -> AccountReading {
@@ -1151,6 +1187,8 @@ mod tests {
             account,
             weekly_used_percent: used,
             weekly_resets_at: reset,
+            five_hour_used_percent: None,
+            five_hour_resets_at: None,
         }
     }
 
@@ -1246,8 +1284,14 @@ mod tests {
             };
             assert_eq!(route.account, expected, "{readings:?}");
             assert!(route.reason.contains("reset"));
+            let codex_spent = codex_used >= 100.0 && codex_reset.is_some_and(|at| at > 1000);
+            let reviewer = if codex_spent {
+                StepId::ReviewerOpenAiApi
+            } else {
+                StepId::ReviewerCodexPlan
+            };
             for (role, expected) in [
-                (Role::Reviewer, StepId::ReviewerOpenAiApi),
+                (Role::Reviewer, reviewer),
                 (Role::Planner, StepId::PlannerClaude),
             ] {
                 if let RouteOutcome::Chosen(route) = resolve(
@@ -1370,7 +1414,11 @@ mod tests {
                                 1
                             );
                         }
-                        if !openai && role == Role::Reviewer {
+                        let past_api = REVIEWER_STEPS.iter().position(|s| s.id == step)
+                            > REVIEWER_STEPS
+                                .iter()
+                                .position(|s| s.id == StepId::ReviewerOpenAiApi);
+                        if !openai && role == Role::Reviewer && past_api {
                             assert!(
                                 route
                                     .reason
@@ -1502,7 +1550,7 @@ mod tests {
         let RouteOutcome::Chosen(chosen) = chosen else {
             panic!("{chosen:?}")
         };
-        assert_eq!(chosen.step, StepId::ReviewerOpenAiApi);
+        assert_eq!(chosen.step, StepId::ReviewerCodexPlan);
         assert_eq!(chosen.model, MODEL_GPT_6_LUNA);
         assert_eq!(chosen.effort, ROLE_REVIEWER_LUNA_EFFORT);
     }
@@ -1656,9 +1704,9 @@ mod tests {
                 .map(|step| step.id)
                 .collect::<Vec<_>>(),
             [
+                StepId::ReviewerCodexPlan,
                 StepId::ReviewerOpenAiApi,
                 StepId::ReviewerClaudeApi,
-                StepId::ReviewerCodexPlan,
                 StepId::ReviewerDeepSeek,
                 StepId::ReviewerFireworks,
                 StepId::ReviewerClaudePlan,
@@ -1677,7 +1725,9 @@ mod tests {
             assert_eq!(StepId::parse(text), Some(step));
             assert_eq!(step.as_str(), text);
         }
-        assert!(!StepId::ReviewerCodexPlan.configured(), "Luna is parked");
+        assert!(StepId::ReviewerCodexPlan.configured());
+        assert!(!step_parked(StepId::ReviewerCodexPlan), "Luna is offered");
+        assert!(step_parked(StepId::ImplementerCodexPlan), "Sol is parked");
         assert!(StepId::ReviewerDeepSeek.configured());
         assert!(StepId::ReviewerFireworks.configured());
         let step = |id| REVIEWER_STEPS.iter().find(|step| step.id == id).unwrap();
@@ -1803,8 +1853,50 @@ mod tests {
             off.reason
                 .contains("disabled by CODEX_PLAN_ROUTING_ENABLED")
         );
-        // The shipped flag keeps the step off today.
-        const { assert!(!CODEX_PLAN_ROUTING_ENABLED) };
+        // The shipped flag turns the step on: the ChatGPT Plus plan is for Luna reviews.
+        const { assert!(CODEX_PLAN_ROUTING_ENABLED) };
+    }
+
+    #[test]
+    fn the_codex_plan_reviewer_skips_a_full_five_hour_window_until_it_resets() {
+        let now = 1000;
+        let marks = marks_before(StepId::ReviewerCodexPlan, now);
+        let at = |used: Option<f64>, reset: Option<i64>| {
+            let readings = [
+                AccountReading {
+                    five_hour_used_percent: used,
+                    five_hour_resets_at: reset,
+                    ..reading(AccountKind::CodexPlan, Some(10.0), Some(now + 100))
+                },
+                reading(AccountKind::ClaudePlan, Some(10.0), Some(now + 100)),
+            ];
+            let RouteOutcome::Chosen(route) = route_reviewer(&readings, &marks, true, now) else {
+                panic!()
+            };
+            route
+        };
+        let full = CODEX_PLAN_MAX_FIVE_HOUR_PERCENT;
+        for (used, reset) in [
+            (None, None),
+            (Some(full - 0.1), Some(now + 60)),
+            (Some(100.0), Some(now)),
+            (Some(100.0), None),
+        ] {
+            assert_eq!(
+                at(used, reset).step,
+                StepId::ReviewerCodexPlan,
+                "{used:?} {reset:?}"
+            );
+        }
+        for used in [full, 100.0] {
+            let route = at(Some(used), Some(now + 60));
+            assert_eq!(route.step, step_after(StepId::ReviewerCodexPlan), "{used}");
+            assert!(
+                route.reason.contains("five-hour window"),
+                "{}",
+                route.reason
+            );
+        }
     }
 
     #[test]
@@ -1925,7 +2017,7 @@ mod tests {
     }
 
     #[test]
-    fn reviewers_start_at_luna_on_the_api() {
+    fn reviewers_start_at_luna_on_the_codex_plan() {
         let now = 1000;
         let RouteOutcome::Chosen(chosen) = resolve_with(
             Role::Reviewer,
@@ -1938,7 +2030,8 @@ mod tests {
         ) else {
             panic!()
         };
-        assert_eq!(chosen.step, StepId::ReviewerOpenAiApi);
+        assert_eq!(chosen.step, StepId::ReviewerCodexPlan);
+        assert_eq!(chosen.account, AccountKind::CodexPlan);
         assert_eq!(chosen.model, MODEL_GPT_6_LUNA);
         assert_eq!(chosen.effort, ROLE_REVIEWER_LUNA_EFFORT);
     }
@@ -2030,11 +2123,12 @@ mod tests {
                 StepId::ReviewerClaudeApi,
             ),
         ] {
+            // The Codex plan step goes first; take it out so the API headroom decides.
             let RouteOutcome::Chosen(route) = resolve(
                 Role::Reviewer,
                 Difficulty::Simple,
                 &[],
-                &[],
+                &[mark(StepId::ReviewerCodexPlan, 1000)],
                 ApiHeadroom {
                     recent_tokens: tokens,
                     projected_tokens: projected,
@@ -2427,11 +2521,15 @@ mod provider_cap_tests {
                 active_reviewers: open,
                 ..Default::default()
             };
+            // Take the Codex plan out so the Luna API cap decides.
             let RouteOutcome::Chosen(route) = resolve_with_groups(
                 Role::Reviewer,
                 Difficulty::Simple,
                 &[],
-                &[],
+                &[ExhaustedStep {
+                    step: StepId::ReviewerCodexPlan,
+                    until: i64::MAX,
+                }],
                 headroom,
                 1,
                 counts,

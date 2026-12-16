@@ -1161,7 +1161,8 @@ mod tests {
         assert!(
             unknown.contains("\"gpt-9\" is not a model this server offers")
                 && unknown.contains("opus")
-                && !unknown.contains("gpt-6-luna"),
+                && unknown.contains("gpt-6-luna")
+                && !unknown.contains("gpt-6.2-sol"),
             "{unknown}"
         );
         let effort = check_choice("opus", Some("ultra")).unwrap_err();
@@ -1171,12 +1172,13 @@ mod tests {
         let catalog = model_catalog();
         assert!(
             catalog.iter().any(|m| m.agent == Agent::Claude)
-                && !catalog.iter().any(|m| m.agent == Agent::Codex)
+                && catalog.iter().any(|m| m.agent == Agent::Codex)
         );
+        assert_eq!(check_choice("gpt-6-luna", Some("xhigh")), Ok(Agent::Codex));
     }
 
     #[test]
-    fn the_catalog_has_six_models_with_labels_and_refuses_parked_ones() {
+    fn the_catalog_has_seven_models_with_labels_and_refuses_parked_ones() {
         let labels: Vec<_> = model_catalog()
             .into_iter()
             .map(|m| (m.model, m.label))
@@ -1188,6 +1190,7 @@ mod tests {
                 ("fable", "fable"),
                 ("sonnet", "sonnet"),
                 ("haiku", "haiku"),
+                ("gpt-6-luna", "luna"),
                 ("deepseek-ai/DeepSeek-V4.1-Flash-1214", "dsf"),
                 (
                     "accounts/fireworks/models/deepseek-v4p1-flash-1214",
@@ -1209,7 +1212,6 @@ mod tests {
             "gpt-6.2-sol",
             "gpt-6.2-astra",
             "gpt-6.1-terra",
-            "gpt-6-luna",
         ] {
             let parked = check_choice(id, Some("high")).unwrap_err();
             assert!(
@@ -1234,8 +1236,9 @@ mod tests {
         assert!(create(json!({})).is_ok());
         let none = create(json!({"projectId":" "})).unwrap_err();
         assert!(none.contains("Add a project"), "{none}");
+        assert!(create(json!({"model":"gpt-6-luna","effort":"low"})).is_ok());
         assert!(
-            create(json!({"model":"gpt-6-luna","effort":"low"}))
+            create(json!({"model":"gpt-6.2-sol","effort":"low"}))
                 .unwrap_err()
                 .contains("not a model this server offers")
         );

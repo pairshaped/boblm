@@ -1276,7 +1276,7 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
     .await;
     assert_eq!(nested["result"]["isError"], true);
 
-    // With Codex parked and no usable Claude plan account, the spawn is refused with one
+    // With Sol parked and no usable Claude plan account, the spawn is refused with one
     // reason per step. There is no DeepSeek step.
     let refusal = call(
         &router,
@@ -1288,10 +1288,7 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
     .await;
     assert_eq!(refusal["result"]["isError"], true);
     let text = refusal["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(
-        text.contains("disabled by CODEX_PLAN_ROUTING_ENABLED"),
-        "{text}"
-    );
+    assert!(text.contains("its model is parked"), "{text}");
     assert!(text.contains("Claude plan account A"), "{text}");
     assert!(!text.contains("DeepSeek"), "{text}");
     app.shutdown().await.unwrap();
@@ -2160,6 +2157,15 @@ async fn concurrent_reviewer_spawns_reserve_the_last_haiku_slot_once() {
     store
         .create_session("caller", temp.path().to_str().unwrap(), 1)
         .unwrap();
+    // Take the Codex plan out so the race is over the Haiku API slots.
+    store
+        .mark_role_step_exhausted(
+            boblm_tuning::StepId::ReviewerCodexPlan,
+            4_000_000_000,
+            1_900_000_000,
+            "fixture",
+        )
+        .unwrap();
     let (inputs, _received) = tokio::sync::mpsc::unbounded_channel();
     let app = App::open(
         store.clone(),
@@ -2205,8 +2211,8 @@ async fn concurrent_reviewer_spawns_reserve_the_last_haiku_slot_once() {
         assert_eq!(receipt(id)["step"], "reviewer-claude-api");
         assert_eq!(receipt(id)["model"], boblm_tuning::MODEL_HAIKU);
     }
-    // Luna is parked and no plan account is enabled, so the race for the last Haiku slot has
-    // one winner; the loser falls through to DeepSeek instead of being refused.
+    // The Luna steps are off and no Claude plan account is enabled, so the race for the last
+    // Haiku slot has one winner; the loser falls through to DeepSeek instead of being refused.
     let (first, second) = tokio::join!(
         call(
             &router,
@@ -2312,7 +2318,7 @@ async fn reviewer_results_and_peer_views_hide_the_model_but_implementers_show_it
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(stored["model"], boblm_tuning::MODEL_HAIKU);
+    assert_eq!(stored["model"], boblm_tuning::MODEL_GPT_6_LUNA);
     assert!(stored["reason"].as_str().is_some());
 
     let implementer = tool_value(
@@ -3144,13 +3150,11 @@ fn implementer_routes_across_plan_resets() {
             },
         )
         .unwrap();
-        // Codex is parked, so a row where it resets first (or ties) names the flag and
-        // goes to Claude.
+        // Sol is parked, so a row where Codex resets first (or ties) says so and goes to
+        // Claude.
         if codex > 0 && codex <= a.min(b) {
             assert!(
-                route
-                    .reason
-                    .contains("disabled by CODEX_PLAN_ROUTING_ENABLED"),
+                route.reason.contains("its model is parked"),
                 "{}",
                 route.reason
             );

@@ -39,10 +39,10 @@ unavailable.
 Reviewers take no difficulty. A step is skipped for any reason (spent money, headroom,
 caps, disabled, not configured):
 
-1. Luna on the OpenAI API credit while API headroom is available, xhigh.
-2. Haiku on the Claude Platform API credit, xhigh, accounts A then B.
-3. Luna on the Codex plan, xhigh, only while `CODEX_PLAN_ROUTING_ENABLED` is on and Luna is
-   not parked.
+1. Luna on the Codex plan, xhigh, only while `CODEX_PLAN_ROUTING_ENABLED` is on and Luna is
+   not parked. The plan is prepaid, so it goes before any per-token credit.
+2. Luna on the OpenAI API credit while API headroom is available, xhigh.
+3. Haiku on the Claude Platform API credit, xhigh, accounts A then B.
 4. DeepSeek V4.1 Flash on DeepInfra through Pi, high (`ROLE_REVIEWER_DEEPSEEK_EFFORT`).
 5. The same model on Fireworks through Pi, high (`ROLE_REVIEWER_DEEPSEEK_FIREWORKS_EFFORT`).
 6. Haiku on a Claude plan account, xhigh.
@@ -52,11 +52,14 @@ front to back, and no other code depends on a step's position or on which step p
 another. To reorder, edit that array and the `reviewer_steps_keep_the_intended_order` test;
 every other routing test derives its expectations from the array.
 
-The two plan steps (3 and 6) pick their account the way the implementer steps do: enabled
+The two plan steps (1 and 6) pick their account the way the implementer steps do: enabled
 and available accounts only, earliest weekly reset first, and the per-account open-chat cap
 (`MAX_OPEN_CODEX_PLAN_AGENTS`, `MAX_OPEN_CLAUDE_PLAN_AGENTS`; plan reviewers count toward
-them like any other plan chat). The Codex plan step has no reviewer ceiling: it uses the
-Codex plan like any other Codex plan work, until the plan is exhausted. The Claude plan step
+them like any other plan chat). The Codex plan step has no weekly reviewer ceiling: it uses
+the Codex plan like any other Codex plan work, until the plan is exhausted. Both Codex plan
+steps also skip the plan while its five-hour window is at or past
+`CODEX_PLAN_MAX_FIVE_HOUR_PERCENT` (95%) and its reset is still ahead, because Codex rejects
+every turn until that window resets. A five-hour reading with no reset time never blocks. The Claude plan step
 keeps the CLAUDE_ACCOUNT_CUTOFF_PERCENT (2%) cutoff and also skips any Claude plan account
 whose weekly use is at or above `ROLE_REVIEWER_CLAUDE_PLAN_MAX_WEEKLY_PERCENT` (80%), so
 Haiku reviewers stop well before the shared cutoff and leave allowance for implementers,
@@ -101,13 +104,15 @@ remain readable. Reviewers do independent code review; implementers own
 implementation and repairs.
 
 `CODEX_PLAN_ROUTING_ENABLED` and `OPENAI_API_ROUTING_ENABLED` are documented
-tunables, both false while the Codex models are parked. The first gates the Sol
-6.2 plan step; the second gates Luna API reviews. With both off, implementers run
-on Sonnet and reviewers on Haiku. Parked models live in `PARKED_MODELS`: stored
-chats keep their labels, but no chat can be created with or switched to them.
-Restoring Codex means moving the entries back into `MODELS` and turning the
-flags back on. The route reason names the flag,
-for example "disabled by CODEX_PLAN_ROUTING_ENABLED". The Codex driver stays in
+tunables. The first gates both Codex plan steps and is on: the ChatGPT plan is Plus,
+bought for Luna reviews only. The second gates Luna API reviews and is off, because there
+is no OpenAI API credit. A step whose model is in `PARKED_MODELS` is unavailable even
+while its flag is on, so with Sol parked implementers run on Sonnet and never use the
+Plus allowance. Parked models keep their labels on stored chats, but no chat can be
+created with or switched to them. Restoring a model means moving its entry back into
+`MODELS` and turning on its flag. The route reason names the flag when one is off, for
+example "disabled by CODEX_PLAN_ROUTING_ENABLED", and says the model is parked when
+that is the cause. The Codex driver stays in
 place. There is no settings screen (ADR 0018).
 
 The OpenAI API credit is reserved for Luna reviews. Implementers use the ordered
