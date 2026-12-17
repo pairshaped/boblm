@@ -39,10 +39,13 @@ unavailable.
 Reviewers take no difficulty. A step is skipped for any reason (spent money, headroom,
 caps, disabled, not configured):
 
-1. Luna on the Codex plan, xhigh, only while `CODEX_PLAN_ROUTING_ENABLED` is on and Luna is
-   not parked. The plan is prepaid, so it goes before any per-token credit.
-2. Luna on the OpenAI API credit while API headroom is available, xhigh.
-3. Haiku on the Claude Platform API credit, xhigh, accounts A then B.
+1. Luna on the OpenAI API credit while API headroom is available, xhigh.
+2. Haiku on the Claude Platform API credit, xhigh, accounts A then B.
+3. Luna on the Codex plan, xhigh, only while `CODEX_PLAN_ROUTING_ENABLED` is on and Luna is
+   not parked.
+
+The API credits are monthly grants that expire unused, so they go first; the plan allowances
+are kept for implementers and owner chats.
 4. DeepSeek V4.1 Flash on DeepInfra through Pi, high (`ROLE_REVIEWER_DEEPSEEK_EFFORT`).
 5. The same model on Fireworks through Pi, high (`ROLE_REVIEWER_DEEPSEEK_FIREWORKS_EFFORT`).
 6. Haiku on a Claude plan account, xhigh.
@@ -52,7 +55,7 @@ front to back, and no other code depends on a step's position or on which step p
 another. To reorder, edit that array and the `reviewer_steps_keep_the_intended_order` test;
 every other routing test derives its expectations from the array.
 
-The two plan steps (1 and 6) pick their account the way the implementer steps do: enabled
+The two plan steps (3 and 6) pick their account the way the implementer steps do: enabled
 and available accounts only, earliest weekly reset first, and the per-account open-chat cap
 (`MAX_OPEN_CODEX_PLAN_AGENTS`, `MAX_OPEN_CLAUDE_PLAN_AGENTS`; plan reviewers count toward
 them like any other plan chat). The Codex plan step has no weekly reviewer ceiling: it uses
@@ -104,11 +107,9 @@ remain readable. Reviewers do independent code review; implementers own
 implementation and repairs.
 
 `CODEX_PLAN_ROUTING_ENABLED` and `OPENAI_API_ROUTING_ENABLED` are documented
-tunables. The first gates both Codex plan steps and is on: the ChatGPT plan is Plus,
-bought for Luna reviews only. The second gates Luna API reviews and is off, because there
-is no OpenAI API credit. A step whose model is in `PARKED_MODELS` is unavailable even
-while its flag is on, so with Sol parked implementers run on Sonnet and never use the
-Plus allowance. Parked models keep their labels on stored chats, but no chat can be
+tunables, both on. The first gates both Codex plan steps; the second gates Luna API
+reviews on the OpenAI API grant. A step whose model is in `PARKED_MODELS` is unavailable
+even while its flag is on, so while Sol is parked implementers run on Sonnet. Parked models keep their labels on stored chats, but no chat can be
 created with or switched to them. Restoring a model means moving its entry back into
 `MODELS` and turning on its flag. The route reason names the flag when one is off, for
 example "disabled by CODEX_PLAN_ROUTING_ENABLED", and says the model is parked when

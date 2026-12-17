@@ -504,9 +504,8 @@ pub fn pi_provider(model: &str) -> Option<&'static PiProvider> {
     PI_PROVIDERS.iter().find(|provider| provider.model == model)
 }
 
-/// Codex models out of service. The ChatGPT plan is Plus, bought for Luna reviews only, so
-/// these stay parked to keep implementers and other work off it. No chat may be created with
-/// or switched to them. Move an entry back into `MODELS` to offer it again.
+/// Codex models out of service. No chat may be created with or switched to them, and a role
+/// step whose model is here is unavailable. Move an entry back into `MODELS` to offer it again.
 pub const PARKED_MODELS: &[ModelSpec] = &[
     ModelSpec {
         id: MODEL_GPT_6_2_SOL,
@@ -555,7 +554,7 @@ pub const OPENAI_API_MAX_ACTIVE_REVIEWERS: usize = 4;
 /// How long a tokens-per-minute rejection keeps new reviewers off the API.
 pub const OPENAI_API_RATE_LIMIT_COOLDOWN: Duration = Duration::from_secs(2 * 60);
 /// Whether role routing may use Luna API credit; explicit API model choices still work.
-pub const OPENAI_API_ROUTING_ENABLED: bool = false;
+pub const OPENAI_API_ROUTING_ENABLED: bool = true;
 /// Fraction of the API TPM limit available to recent uncached use plus projected reviewer requests.
 /// The rest lets already running reviews finish as their contexts grow.
 pub const OPENAI_API_TPM_BUDGET: f64 = 0.5;

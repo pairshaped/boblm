@@ -2157,15 +2157,15 @@ async fn concurrent_reviewer_spawns_reserve_the_last_haiku_slot_once() {
     store
         .create_session("caller", temp.path().to_str().unwrap(), 1)
         .unwrap();
-    // Take the Codex plan out so the race is over the Haiku API slots.
-    store
-        .mark_role_step_exhausted(
-            boblm_tuning::StepId::ReviewerCodexPlan,
-            4_000_000_000,
-            1_900_000_000,
-            "fixture",
-        )
-        .unwrap();
+    // Take both Luna steps out so the race is over the Haiku API slots.
+    for step in [
+        boblm_tuning::StepId::ReviewerOpenAiApi,
+        boblm_tuning::StepId::ReviewerCodexPlan,
+    ] {
+        store
+            .mark_role_step_exhausted(step, 4_000_000_000, 1_900_000_000, "fixture")
+            .unwrap();
+    }
     let (inputs, _received) = tokio::sync::mpsc::unbounded_channel();
     let app = App::open(
         store.clone(),

@@ -224,13 +224,6 @@ pub const IMPLEMENTER_STEPS: &[RoleStep] = &[
 /// Ordered reviewer models and accounts. This array is the only place the order lives: the resolver walks it front to back and nothing else depends on a step's position. To reorder, edit it and `reviewer_steps_keep_the_intended_order`.
 pub const REVIEWER_STEPS: &[RoleStep] = &[
     RoleStep {
-        id: StepId::ReviewerCodexPlan,
-        model: MODEL_GPT_6_LUNA,
-        simple_effort: ROLE_REVIEWER_LUNA_EFFORT,
-        hard_effort: ROLE_REVIEWER_LUNA_EFFORT,
-        account: AccountKind::CodexPlan,
-    },
-    RoleStep {
         id: StepId::ReviewerOpenAiApi,
         model: MODEL_GPT_6_LUNA,
         simple_effort: ROLE_REVIEWER_LUNA_EFFORT,
@@ -243,6 +236,13 @@ pub const REVIEWER_STEPS: &[RoleStep] = &[
         simple_effort: ROLE_REVIEWER_HAIKU_EFFORT,
         hard_effort: ROLE_REVIEWER_HAIKU_EFFORT,
         account: AccountKind::ClaudeApi,
+    },
+    RoleStep {
+        id: StepId::ReviewerCodexPlan,
+        model: MODEL_GPT_6_LUNA,
+        simple_effort: ROLE_REVIEWER_LUNA_EFFORT,
+        hard_effort: ROLE_REVIEWER_LUNA_EFFORT,
+        account: AccountKind::CodexPlan,
     },
     RoleStep {
         id: StepId::ReviewerDeepSeek,
@@ -1227,11 +1227,11 @@ mod tests {
             ApiHeadroom::default(),
             1000,
         ) else {
-            panic!("reviewer should route to Luna on the Codex plan");
+            panic!("reviewer should route to Luna on the API credit");
         };
         assert_eq!(
             (route.step, route.model),
-            (StepId::ReviewerCodexPlan, MODEL_GPT_6_LUNA)
+            (StepId::ReviewerOpenAiApi, MODEL_GPT_6_LUNA)
         );
         assert!(MODELS.iter().all(|m| m.id != MODEL_GPT_6_2_SOL));
         assert!(PARKED_MODELS.iter().any(|m| m.id == MODEL_GPT_6_2_SOL));
@@ -1341,14 +1341,8 @@ mod tests {
             };
             assert_eq!(route.account, expected, "{readings:?}");
             assert!(route.reason.contains("reset"));
-            let codex_spent = codex_used >= 100.0 && codex_reset.is_some_and(|at| at > 1000);
-            let reviewer = if codex_spent {
-                StepId::ReviewerOpenAiApi
-            } else {
-                StepId::ReviewerCodexPlan
-            };
             for (role, expected) in [
-                (Role::Reviewer, reviewer),
+                (Role::Reviewer, StepId::ReviewerOpenAiApi),
                 (Role::Planner, StepId::PlannerClaude),
             ] {
                 if let RouteOutcome::Chosen(route) = resolve(
@@ -1607,7 +1601,7 @@ mod tests {
         let RouteOutcome::Chosen(chosen) = chosen else {
             panic!("{chosen:?}")
         };
-        assert_eq!(chosen.step, StepId::ReviewerCodexPlan);
+        assert_eq!(chosen.step, StepId::ReviewerOpenAiApi);
         assert_eq!(chosen.model, MODEL_GPT_6_LUNA);
         assert_eq!(chosen.effort, ROLE_REVIEWER_LUNA_EFFORT);
     }
@@ -1761,9 +1755,9 @@ mod tests {
                 .map(|step| step.id)
                 .collect::<Vec<_>>(),
             [
-                StepId::ReviewerCodexPlan,
                 StepId::ReviewerOpenAiApi,
                 StepId::ReviewerClaudeApi,
+                StepId::ReviewerCodexPlan,
                 StepId::ReviewerDeepSeek,
                 StepId::ReviewerFireworks,
                 StepId::ReviewerClaudePlan,
@@ -2155,7 +2149,7 @@ mod tests {
     }
 
     #[test]
-    fn reviewers_start_at_luna_on_the_codex_plan() {
+    fn reviewers_start_at_luna_on_the_api() {
         let now = 1000;
         let RouteOutcome::Chosen(chosen) = resolve_with(
             Role::Reviewer,
@@ -2168,8 +2162,8 @@ mod tests {
         ) else {
             panic!()
         };
-        assert_eq!(chosen.step, StepId::ReviewerCodexPlan);
-        assert_eq!(chosen.account, AccountKind::CodexPlan);
+        assert_eq!(chosen.step, StepId::ReviewerOpenAiApi);
+        assert_eq!(chosen.account, AccountKind::OpenAiApi);
         assert_eq!(chosen.model, MODEL_GPT_6_LUNA);
         assert_eq!(chosen.effort, ROLE_REVIEWER_LUNA_EFFORT);
     }
