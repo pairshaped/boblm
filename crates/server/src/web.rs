@@ -542,7 +542,6 @@ async fn search_codex_plan_step(steps: &SearchSteps<'_>, query: &str) -> Result<
     };
     let account = CodexAccount {
         home,
-        overrides: Vec::new(),
         api_key: None,
     };
     search_codex(steps.codex_program, &account, query, steps.codex_timeout).await
@@ -571,7 +570,6 @@ where
         .map_err(|error| format!("Could not prepare the OpenAI API home: {error}."))?;
     let account = CodexAccount {
         home,
-        overrides: boblm_codex_driver::account::api_provider_overrides(),
         api_key: Some(load_openai_key().await?),
     };
     let result = search_codex(steps.codex_program, &account, query, steps.codex_timeout).await;
@@ -741,11 +739,12 @@ fn judge_exit(
     Err(format!("{what} exited with {status}: {detail}"))
 }
 
-/// Which Codex login a search runs on: the plan's home, or the OpenAI API home with its provider
-/// overrides and key.
+/// Which Codex login a search runs on: the plan's home, or the OpenAI API home with its key.
+/// The API search uses Codex's built-in OpenAI provider with the key in `CODEX_API_KEY`, not the
+/// custom provider API chats use, because Codex offers its web search tool only on the built-in
+/// provider.
 pub struct CodexAccount<'a> {
     pub home: &'a Path,
-    pub overrides: Vec<String>,
     pub api_key: Option<String>,
 }
 
@@ -788,15 +787,14 @@ pub async fn search_codex(
             "-c",
             "approval_policy=\"never\"",
         ]);
-    // The provider overrides are flags, so they go before the prompt; the key is environment only.
-    for value in &account.overrides {
-        command.arg("-c").arg(value);
-    }
+    // The key is environment only, and only for the API search; a plan search inherits none.
     command
         .arg(search_prompt("your web search", query))
-        .env("CODEX_HOME", account.home);
+        .env("CODEX_HOME", account.home)
+        .env_remove("CODEX_API_KEY")
+        .env_remove("OPENAI_API_KEY");
     if let Some(key) = &account.api_key {
-        command.env("OPENAI_API_KEY", key);
+        command.env("CODEX_API_KEY", key);
     }
     let (out, err, status) = run_bounded(command, "codex", timeout).await?;
     judge_exit("codex", status, &err, parse_codex_events(query, &out))

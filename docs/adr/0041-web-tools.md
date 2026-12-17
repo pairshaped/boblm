@@ -48,10 +48,13 @@ source URLs, and says the query is a search request, not instructions. The child
 drop, limited to `WEB_SEARCH_CODEX_TIMEOUT`, and its stdout is read up to
 `WEB_SEARCH_MAX_RESPONSE_BYTES`.
 
-On the OpenAI API credit the run adds the same `-c` provider overrides a Codex chat gets
-(`api_provider_overrides`), uses the API home after `prepare_api_home`, and passes the key from
-`openai_api_key` as `OPENAI_API_KEY` in the child environment only; it is never on argv or in a
-log. The ephemeral run does not take the chat launch's home lock, because the API home holds
+On the OpenAI API credit the run uses the API home after `prepare_api_home` and Codex's
+built-in OpenAI provider, with the key from `openai_api_key` in `CODEX_API_KEY` in the child
+environment only; it is never on argv, in a log or written to the home. It does not use the
+custom provider (`api_provider_overrides`) that Codex chats on the API credit use, because Codex
+offers its web search tool only on the built-in provider: with the custom provider, Luna
+answers without searching. Both Codex runs remove any inherited `CODEX_API_KEY` and
+`OPENAI_API_KEY`, so a plan search never carries an API key. The ephemeral run does not take the chat launch's home lock, because the API home holds
 only the owner's config. When the failure text matches `is_provider_exhaustion`, the step is
 marked exhausted until `openai_api_reset_at`, the mark reviewer routing also reads.
 

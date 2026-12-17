@@ -673,12 +673,14 @@ printf '%s\n' '{"type":"user","tool_use_result":{"query":"q","results":[{"tool_u
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"plan answer"}'
 "#;
 
-/// A fake `codex` for the OpenAI API step: it answers only when run with the API provider
-/// overrides and the key in its environment, and never prints the key.
+/// A fake `codex` for the OpenAI API step: it answers only when run on the built-in provider (no
+/// `model_provider` override, which would lose web search) with the key in `CODEX_API_KEY` and
+/// nowhere else, and never prints the key.
 const FAKE_CODEX_API: &str = r#"
-case "$*" in *"model_provider="*) ;; *) echo "no api overrides: $*" >&2; exit 2;; esac
-[ -n "$OPENAI_API_KEY" ] || { echo "no key" >&2; exit 3; }
-case "$*" in *"$OPENAI_API_KEY"*) echo "key on argv" >&2; exit 4;; esac
+case "$*" in *"model_provider="*) echo "custom provider has no web search: $*" >&2; exit 2;; esac
+[ -n "$CODEX_API_KEY" ] || { echo "no key" >&2; exit 3; }
+[ -z "$OPENAI_API_KEY" ] || { echo "key in OPENAI_API_KEY" >&2; exit 5; }
+case "$*" in *"$CODEX_API_KEY"*) echo "key on argv" >&2; exit 4;; esac
 printf '%s\n' '{"type":"item.completed","item":{"id":"e","type":"web_search","action":{"type":"search","query":"q"},"results":[{"url":"https://api.test/","title":"A"}]}}'
 printf '%s\n' '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"openai api answer"}}'
 "#;
@@ -770,7 +772,7 @@ async fn web_search_answers_from_the_codex_plan() {
 async fn web_search_answers_from_the_openai_api_with_the_key_only_in_the_environment() {
     let (temp, store) = search_store();
     let codex = fake_codex(temp.path(), FAKE_CODEX_API);
-    // The plan step is off, so the API overrides in the fake's checks prove the API step ran.
+    // The plan step is off, so the key in the fake's checks proves the API step ran.
     let fakes = Fakes {
         codex: &codex,
         gates: (false, true),
