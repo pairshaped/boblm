@@ -270,6 +270,63 @@ test("a list reply brings the projects with the chats", () => {
   assert.equal(next.models.length, 4);
 });
 
+test("a new chat starts on the model the server suggests, and falls back to the compiled default", () => {
+  const withModels = {
+    ...base,
+    models: [
+      ...models,
+      {
+        model: "gpt-6.3-astra",
+        label: "astra",
+        agent: "codex" as const,
+        efforts: ["low", "medium", "high", "xhigh", "max"],
+      },
+    ],
+  };
+  const reply = (suggested: string | undefined, from: Model) =>
+    update(from, {
+      type: "reply",
+      name: "listSessions",
+      sessionId: "",
+      outcome: {
+        kind: "replied",
+        reply: {
+          models: withModels.models,
+          ...(suggested === undefined ? {} : { suggestedModel: suggested }),
+          projects: [project(P1, "app", "/work/app")],
+          sessions: [],
+        },
+      },
+    })[0];
+  const opened = (model: Model) =>
+    update(model, { type: "openNewChat", projectId: P1 })[0].newChat;
+  // No suggestion has arrived yet: the compiled default.
+  assert.equal(opened(withModels)?.model, "opus");
+  const astra = reply("gpt-6.3-astra", withModels);
+  assert.equal(astra.suggestedModel, "gpt-6.3-astra");
+  assert.deepEqual(opened(astra), {
+    name: "",
+    projectId: P1,
+    model: "gpt-6.3-astra",
+    effort: "high",
+  });
+  // The owner's last choice never decides the default.
+  assert.equal(
+    opened({
+      ...astra,
+      lastChoice: { model: "sonnet", effort: "low" },
+    })?.model,
+    "gpt-6.3-astra",
+  );
+  // A suggestion the catalog does not offer falls back to the compiled default.
+  assert.equal(opened(reply("retired", withModels))?.model, "opus");
+  // A later reply with no suggestion clears the earlier one.
+  const cleared = reply(undefined, astra);
+  assert.equal(cleared.suggestedModel, null);
+  assert.equal(opened(cleared)?.model, "opus");
+  assert.equal(reply("opus", astra).suggestedModel, "opus");
+});
+
 async function mounted(model: Model) {
   const dom = new JSDOM('<div id="app"></div>', {
     pretendToBeVisual: true,

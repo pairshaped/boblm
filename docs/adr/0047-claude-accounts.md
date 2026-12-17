@@ -37,9 +37,9 @@ Missing readings and expired reset windows count as available for routing,
 consistent with ADR 0043; the meters continue to report unavailable data.
 Expired samples do not become invented zero-usage observations.
 
-Implementers compare the selected Claude account with the Codex plan and use the
+Implementers and planners compare the selected Claude account with the Codex plan and use the
 available step with the earliest known future weekly reset (ADR 0043). Ties and
-unknown or expired readings retain Codex-first table order.
+unknown or expired readings retain table order: Codex first for implementers, Claude first for planners.
 
 The Sonnet implementer step has no reserve. It uses only the 2% cutoff, with one
 plan account or several.

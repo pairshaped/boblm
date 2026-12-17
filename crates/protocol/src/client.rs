@@ -921,6 +921,10 @@ pub struct ListSessionsResponse {
     #[serde(default)]
     pub cursor: Sequence,
     pub models: Vec<ModelOption>,
+    /// The model a new owner chat should start with now, from the plan rotation (ADR 0023).
+    /// Absent when the server has no suggestion; the browser then keeps `limits.defaultModel`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_model: Option<String>,
     pub projects: Vec<ProjectInfo>,
     pub sessions: Vec<SessionInfo>,
 }
@@ -1162,7 +1166,9 @@ mod tests {
             unknown.contains("\"gpt-9\" is not a model this server offers")
                 && unknown.contains("opus")
                 && unknown.contains("gpt-6-luna")
-                && !unknown.contains("gpt-6.2-sol"),
+                && unknown.contains("gpt-6.2-sol")
+                && unknown.contains("gpt-6.3-astra")
+                && !unknown.contains("gpt-6.2-astra"),
             "{unknown}"
         );
         let effort = check_choice("opus", Some("ultra")).unwrap_err();
@@ -1175,10 +1181,13 @@ mod tests {
                 && catalog.iter().any(|m| m.agent == Agent::Codex)
         );
         assert_eq!(check_choice("gpt-6-luna", Some("xhigh")), Ok(Agent::Codex));
+        assert_eq!(check_choice("gpt-6.2-sol", Some("high")), Ok(Agent::Codex));
+        assert_eq!(check_choice("gpt-6.3-astra", Some("max")), Ok(Agent::Codex));
+        assert!(check_choice("gpt-6.3-astra", Some("ultra")).is_err());
     }
 
     #[test]
-    fn the_catalog_has_seven_models_with_labels_and_refuses_parked_ones() {
+    fn the_catalog_has_nine_models_with_labels_and_refuses_parked_ones() {
         let labels: Vec<_> = model_catalog()
             .into_iter()
             .map(|m| (m.model, m.label))
@@ -1190,6 +1199,8 @@ mod tests {
                 ("fable", "fable"),
                 ("sonnet", "sonnet"),
                 ("haiku", "haiku"),
+                ("gpt-6.2-sol", "sol"),
+                ("gpt-6.3-astra", "astra"),
                 ("gpt-6-luna", "luna"),
                 ("deepseek-ai/DeepSeek-V4.1-Flash-1214", "dsf"),
                 (
@@ -1207,12 +1218,17 @@ mod tests {
             boblm_tuning::model_display("gpt-6.2-sol"),
             "sol (gpt-6.2-sol)"
         );
-        for id in [
-            "gpt-6.1-sol",
-            "gpt-6.2-sol",
-            "gpt-6.2-astra",
-            "gpt-6.1-terra",
-        ] {
+        assert_eq!(
+            boblm_tuning::model_display("gpt-6.3-astra"),
+            "astra (gpt-6.3-astra)"
+        );
+        assert_eq!(
+            boblm_tuning::model_display("gpt-6.2-astra"),
+            "astra-6.2 (gpt-6.2-astra)"
+        );
+        // Derived from the parked table, so parking or restoring a model needs no edit here.
+        for parked in boblm_tuning::PARKED_MODELS {
+            let id = parked.id;
             let parked = check_choice(id, Some("high")).unwrap_err();
             assert!(
                 parked.contains("not a model this server offers"),
@@ -1237,8 +1253,9 @@ mod tests {
         let none = create(json!({"projectId":" "})).unwrap_err();
         assert!(none.contains("Add a project"), "{none}");
         assert!(create(json!({"model":"gpt-6-luna","effort":"low"})).is_ok());
+        assert!(create(json!({"model":"gpt-6.2-sol","effort":"low"})).is_ok());
         assert!(
-            create(json!({"model":"gpt-6.2-sol","effort":"low"}))
+            create(json!({"model":"gpt-6.1-sol","effort":"low"}))
                 .unwrap_err()
                 .contains("not a model this server offers")
         );

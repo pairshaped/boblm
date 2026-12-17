@@ -796,7 +796,7 @@ async fn the_model_chosen_for_a_chat_decides_its_agent_and_it_cannot_change() {
     let (status, parked) = command(
         &router,
         "createSession",
-        serde_json::json!({"sessionId":"y","projectId":P1,"model":"gpt-6.2-sol","effort":"low"}),
+        serde_json::json!({"sessionId":"y","projectId":P1,"model":"gpt-6.1-sol","effort":"low"}),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

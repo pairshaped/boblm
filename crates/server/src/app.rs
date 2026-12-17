@@ -681,9 +681,14 @@ async fn list_sessions(
 ) -> ApiResult<ListSessionsResponse> {
     let _: Empty = body(&bytes)?;
     let store = app.store.clone();
-    let snapshot = tokio::task::spawn_blocking(move || store.reader()?.session_list_snapshot())
-        .await
-        .map_err(ApiError::internal)??;
+    let enabled = app.claude_accounts();
+    let (snapshot, suggested_model) = tokio::task::spawn_blocking(move || {
+        let snapshot = store.reader()?.session_list_snapshot()?;
+        let suggested = crate::role_spawn::suggested_chat_model(&store, enabled);
+        Ok::<_, boblm_store::Error>((snapshot, suggested))
+    })
+    .await
+    .map_err(ApiError::internal)??;
     let mut infos = Vec::new();
     for session in snapshot.sessions {
         let id = session.id.clone();
@@ -702,6 +707,7 @@ async fn list_sessions(
     Ok(Json(ListSessionsResponse {
         cursor: Sequence::try_from(snapshot.cursor as u64).map_err(ApiError::invalid)?,
         models: model_catalog(),
+        suggested_model: suggested_model.map(str::to_owned),
         projects: snapshot.projects.into_iter().map(project_info).collect(),
         sessions: infos,
     }))

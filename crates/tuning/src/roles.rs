@@ -112,6 +112,7 @@ pub enum StepId {
     ReviewerDeepSeek,
     ReviewerFireworks,
     PlannerClaude,
+    PlannerCodexPlan,
 }
 
 impl StepId {
@@ -128,6 +129,7 @@ impl StepId {
             "reviewer-deepseek" => Some(Self::ReviewerDeepSeek),
             "reviewer-fireworks" => Some(Self::ReviewerFireworks),
             "planner-claude" => Some(Self::PlannerClaude),
+            "planner-codex-plan" => Some(Self::PlannerCodexPlan),
             _ => None,
         }
     }
@@ -136,6 +138,7 @@ impl StepId {
         match self {
             Self::ImplementerCodexPlan
             | Self::ImplementerCodexCredits
+            | Self::PlannerCodexPlan
             | Self::ReviewerCodexPlan => AccountKind::CodexPlan,
             Self::ReviewerClaudeApi => AccountKind::ClaudeApi,
             Self::ImplementerClaude | Self::PlannerClaude | Self::ReviewerClaudePlan => {
@@ -160,12 +163,15 @@ impl StepId {
             Self::ReviewerDeepSeek => "reviewer-deepseek",
             Self::ReviewerFireworks => "reviewer-fireworks",
             Self::PlannerClaude => "planner-claude",
+            Self::PlannerCodexPlan => "planner-codex-plan",
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::ImplementerCodexPlan | Self::ReviewerCodexPlan => "Codex plan allowance",
+            Self::ImplementerCodexPlan | Self::PlannerCodexPlan | Self::ReviewerCodexPlan => {
+                "Codex plan allowance"
+            }
             Self::ImplementerClaude | Self::ReviewerClaudePlan => "Claude plan allowance",
             Self::ImplementerCodexCredits => "Codex plan credits",
             Self::ImplementerDeepSeek => "DeepSeek fallback",
@@ -182,6 +188,7 @@ impl StepId {
         matches!(
             self,
             Self::ImplementerCodexPlan
+                | Self::PlannerCodexPlan
                 | Self::ReviewerCodexPlan
                 | Self::ImplementerClaude
                 | Self::ReviewerOpenAiApi
@@ -267,14 +274,35 @@ pub const REVIEWER_STEPS: &[RoleStep] = &[
     },
 ];
 
-/// Planning uses the Claude allowance with no fallback.
-pub const PLANNER_STEPS: &[RoleStep] = &[RoleStep {
-    id: StepId::PlannerClaude,
-    model: MODEL_OPUS,
-    simple_effort: ROLE_PLANNER_EFFORT,
-    hard_effort: ROLE_PLANNER_EFFORT,
-    account: AccountKind::ClaudePlan,
-}];
+/// Planner models and accounts, ordered by earliest known future weekly reset like the
+/// implementer steps. This table order breaks ties and orders unknown or expired reset
+/// readings, so Opus wins them.
+pub const PLANNER_STEPS: &[RoleStep] = &[
+    RoleStep {
+        id: StepId::PlannerClaude,
+        model: MODEL_OPUS,
+        simple_effort: ROLE_PLANNER_EFFORT,
+        hard_effort: ROLE_PLANNER_EFFORT,
+        account: AccountKind::ClaudePlan,
+    },
+    RoleStep {
+        id: StepId::PlannerCodexPlan,
+        model: MODEL_GPT_6_3_ASTRA,
+        simple_effort: ROLE_PLANNER_EFFORT,
+        hard_effort: ROLE_PLANNER_EFFORT,
+        account: AccountKind::CodexPlan,
+    },
+];
+
+/// Whether a role picks between its Claude and Codex plan steps by earliest weekly reset.
+/// Implementers skip the comparison while `IMPLEMENTER_PREFER_CODEX_PLAN` is on.
+fn orders_by_reset(role: Role, prefer_codex: bool) -> bool {
+    match role {
+        Role::Implementer => !prefer_codex,
+        Role::Planner => true,
+        Role::Reviewer => false,
+    }
+}
 
 pub fn steps(role: Role) -> &'static [RoleStep] {
     match role {
@@ -852,12 +880,14 @@ fn resolve_core(
 ) -> RouteOutcome {
     let mut rejections = Vec::new();
     let mut ordered: Vec<_> = steps(role).iter().collect();
-    if role == Role::Implementer && !prefer_codex {
+    if orders_by_reset(role, prefer_codex) {
         ordered.sort_by_key(|step| future_reset(readings, step.account, now).unwrap_or(i64::MAX));
     }
     for step in ordered {
         let disabled = match step.id {
-            StepId::ImplementerCodexPlan | StepId::ReviewerCodexPlan if !codex_enabled => {
+            StepId::ImplementerCodexPlan | StepId::PlannerCodexPlan | StepId::ReviewerCodexPlan
+                if !codex_enabled =>
+            {
                 Some("CODEX_PLAN_ROUTING_ENABLED")
             }
             StepId::ReviewerOpenAiApi if !openai_enabled => Some("OPENAI_API_ROUTING_ENABLED"),
@@ -917,7 +947,7 @@ fn resolve_core(
             .iter()
             .find(|reading| reading.account == step.account);
         let reason = match step.id {
-            StepId::ImplementerCodexPlan | StepId::ReviewerCodexPlan => {
+            StepId::ImplementerCodexPlan | StepId::PlannerCodexPlan | StepId::ReviewerCodexPlan => {
                 codex_five_hour_check(reading, now)
                     .and_then(|()| weekly_plan_reason(step.account, reading, now, None))
             }
@@ -942,15 +972,15 @@ fn resolve_core(
         };
         match reason {
             Ok(reason) => {
-                let reason = if role == Role::Implementer {
+                let reason = if role != Role::Reviewer {
                     format!(
                         "{} {reason}",
-                        implementer_reset_reason(
+                        reset_reason(
                             step.account,
                             readings,
                             now,
                             rejections.is_empty(),
-                            prefer_codex,
+                            role == Role::Implementer && prefer_codex,
                         )
                     )
                 } else {
@@ -991,7 +1021,7 @@ fn future_reset(readings: &[AccountReading], account: AccountKind, now: i64) -> 
         .filter(|reset| *reset > now)
 }
 
-fn implementer_reset_reason(
+fn reset_reason(
     chosen: AccountKind,
     readings: &[AccountReading],
     now: i64,
@@ -1201,24 +1231,46 @@ mod tests {
     }
 
     #[test]
-    fn shipped_routing_keeps_implementers_off_parked_sol() {
-        let readings = [
-            reading(AccountKind::CodexPlan, Some(0.0), Some(2000)),
-            reading(AccountKind::ClaudePlan, Some(0.0), Some(3000)),
-        ];
-        for difficulty in [Difficulty::Simple, Difficulty::Hard] {
+    fn shipped_routing_rotates_implementers_and_planners_across_the_plans() {
+        // Each role takes the plan that resets first, with the shipped flags and no parked step.
+        for (codex_reset, claude_reset, implementer, planner) in [
+            (2000, 3000, MODEL_GPT_6_2_SOL, MODEL_GPT_6_3_ASTRA),
+            (3000, 2000, MODEL_SONNET, MODEL_OPUS),
+        ] {
+            let readings = [
+                reading(AccountKind::CodexPlan, Some(0.0), Some(codex_reset)),
+                reading(AccountKind::ClaudePlan, Some(0.0), Some(claude_reset)),
+            ];
+            for difficulty in [Difficulty::Simple, Difficulty::Hard] {
+                let RouteOutcome::Chosen(route) = super::resolve(
+                    Role::Implementer,
+                    difficulty,
+                    &readings,
+                    &[],
+                    ApiHeadroom::default(),
+                    1000,
+                ) else {
+                    panic!("implementer should route");
+                };
+                assert_eq!(route.model, implementer);
+            }
             let RouteOutcome::Chosen(route) = super::resolve(
-                Role::Implementer,
-                difficulty,
+                Role::Planner,
+                Difficulty::Simple,
                 &readings,
                 &[],
                 ApiHeadroom::default(),
                 1000,
             ) else {
-                panic!("implementer should route to Claude");
+                panic!("planner should route");
             };
-            assert_eq!(route.model, MODEL_SONNET);
+            assert_eq!(route.model, planner);
+            assert_eq!(route.effort, ROLE_PLANNER_EFFORT);
         }
+        let readings = [
+            reading(AccountKind::CodexPlan, Some(0.0), Some(2000)),
+            reading(AccountKind::ClaudePlan, Some(0.0), Some(3000)),
+        ];
         let RouteOutcome::Chosen(route) = super::resolve(
             Role::Reviewer,
             Difficulty::Simple,
@@ -1233,10 +1285,32 @@ mod tests {
             (route.step, route.model),
             (StepId::ReviewerOpenAiApi, MODEL_GPT_6_LUNA)
         );
-        assert!(MODELS.iter().all(|m| m.id != MODEL_GPT_6_2_SOL));
-        assert!(PARKED_MODELS.iter().any(|m| m.id == MODEL_GPT_6_2_SOL));
-        assert!(MODELS.iter().any(|m| m.id == MODEL_GPT_6_LUNA));
-        assert!(PARKED_MODELS.iter().all(|m| m.id != MODEL_GPT_6_LUNA));
+        for id in [MODEL_GPT_6_2_SOL, MODEL_GPT_6_3_ASTRA, MODEL_GPT_6_LUNA] {
+            assert!(MODELS.iter().any(|m| m.id == id), "{id}");
+            assert!(PARKED_MODELS.iter().all(|m| m.id != id), "{id}");
+        }
+        for id in [MODEL_GPT_6_2_ASTRA, MODEL_GPT_6_1_SOL, MODEL_GPT_6_1_TERRA] {
+            assert!(MODELS.iter().all(|m| m.id != id), "{id}");
+            assert!(PARKED_MODELS.iter().any(|m| m.id == id), "{id}");
+        }
+        for step in IMPLEMENTER_STEPS.iter().chain(PLANNER_STEPS) {
+            assert!(!step_parked(step.id), "{:?}", step.id);
+        }
+    }
+
+    #[test]
+    fn model_labels_stay_unique_across_the_catalog_and_parked_models() {
+        let mut labels: Vec<_> = MODELS
+            .iter()
+            .chain(PARKED_MODELS)
+            .map(|model| model.label)
+            .collect();
+        labels.sort_unstable();
+        let total = labels.len();
+        labels.dedup();
+        assert_eq!(labels.len(), total);
+        assert_eq!(model_label(MODEL_GPT_6_3_ASTRA), "astra");
+        assert_eq!(model_label(MODEL_GPT_6_2_ASTRA), "astra-6.2");
     }
 
     fn reading(account: AccountKind, used: Option<f64>, reset: Option<i64>) -> AccountReading {
@@ -1341,24 +1415,18 @@ mod tests {
             };
             assert_eq!(route.account, expected, "{readings:?}");
             assert!(route.reason.contains("reset"));
-            for (role, expected) in [
-                (Role::Reviewer, StepId::ReviewerOpenAiApi),
-                (Role::Planner, StepId::PlannerClaude),
-            ] {
-                if let RouteOutcome::Chosen(route) = resolve(
-                    role,
-                    Difficulty::Simple,
-                    &readings,
-                    &marks,
-                    ApiHeadroom::default(),
-                    1000,
-                ) {
-                    assert_eq!(route.step, expected);
-                } else {
-                    assert_eq!(role, Role::Planner);
-                    assert_eq!(claude_used, 98.0);
-                }
-            }
+            // Reviewers ignore the reset comparison and start at their first step.
+            let RouteOutcome::Chosen(route) = resolve(
+                Role::Reviewer,
+                Difficulty::Simple,
+                &readings,
+                &marks,
+                ApiHeadroom::default(),
+                1000,
+            ) else {
+                panic!()
+            };
+            assert_eq!(route.step, REVIEWER_STEPS[0].id);
         }
     }
 
@@ -1501,6 +1569,8 @@ mod tests {
 
     #[test]
     fn planner_allowance_table() {
+        // The Codex plan is spent, so only the Claude allowance decides.
+        let codex_spent = reading(AccountKind::CodexPlan, Some(100.0), Some(5000));
         for (used, reset, available) in [
             (0.0, 2000, true),
             (97.9, 2000, true),
@@ -1512,7 +1582,10 @@ mod tests {
             let result = resolve(
                 Role::Planner,
                 Difficulty::Simple,
-                &[reading(AccountKind::ClaudePlan, Some(used), Some(reset))],
+                &[
+                    codex_spent.clone(),
+                    reading(AccountKind::ClaudePlan, Some(used), Some(reset)),
+                ],
                 &[],
                 ApiHeadroom::default(),
                 1000,
@@ -1527,10 +1600,166 @@ mod tests {
                 }
                 RouteOutcome::Exhausted(rejections) => {
                     assert!(!available);
-                    assert_eq!(rejections.len(), 1);
+                    assert_eq!(rejections.len(), PLANNER_STEPS.len());
                 }
             }
         }
+    }
+
+    fn route_planner(readings: &[AccountReading], exhausted: &[ExhaustedStep]) -> RouteOutcome {
+        resolve_core(
+            Role::Planner,
+            Difficulty::Simple,
+            readings,
+            exhausted,
+            ApiHeadroom::default(),
+            1000,
+            (
+                StepId::configured,
+                true,
+                true,
+                ProviderCounts::default(),
+                false,
+            ),
+        )
+    }
+
+    #[test]
+    fn planners_take_the_plan_that_resets_first_and_fall_through() {
+        let step_of = |outcome: RouteOutcome| match outcome {
+            RouteOutcome::Chosen(route) => route,
+            RouteOutcome::Exhausted(rejections) => panic!("{rejections:?}"),
+        };
+        let codex_first = [
+            reading(AccountKind::CodexPlan, Some(10.0), Some(2000)),
+            reading(AccountKind::ClaudePlan, Some(10.0), Some(3000)),
+        ];
+        let claude_first = [
+            reading(AccountKind::CodexPlan, Some(10.0), Some(3000)),
+            reading(AccountKind::ClaudePlan, Some(10.0), Some(2000)),
+        ];
+        // The earliest known future reset wins, whatever the table order is.
+        let route = step_of(route_planner(&codex_first, &[]));
+        assert_eq!(
+            (route.step, route.model, route.effort, route.account),
+            (
+                StepId::PlannerCodexPlan,
+                MODEL_GPT_6_3_ASTRA,
+                ROLE_PLANNER_EFFORT,
+                AccountKind::CodexPlan
+            )
+        );
+        assert!(
+            route
+                .reason
+                .contains("The earliest known future reset takes priority"),
+            "{}",
+            route.reason
+        );
+        let route = step_of(route_planner(&claude_first, &[]));
+        assert_eq!(
+            (route.step, route.model),
+            (StepId::PlannerClaude, MODEL_OPUS)
+        );
+        // A tie and unknown readings keep table order.
+        let first = PLANNER_STEPS[0].id;
+        let tied = [
+            reading(AccountKind::CodexPlan, Some(10.0), Some(2000)),
+            reading(AccountKind::ClaudePlan, Some(10.0), Some(2000)),
+        ];
+        assert_eq!(step_of(route_planner(&tied, &[])).step, first);
+        assert_eq!(step_of(route_planner(&[], &[])).step, first);
+        // The plan that resets first falls through to the other when it is spent, marked
+        // exhausted or in a full Codex five-hour window; the reason says why.
+        let spent = [
+            reading(AccountKind::CodexPlan, Some(100.0), Some(2000)),
+            reading(AccountKind::ClaudePlan, Some(10.0), Some(3000)),
+        ];
+        let route = step_of(route_planner(&spent, &[]));
+        assert_eq!(route.step, StepId::PlannerClaude);
+        assert!(route.reason.contains("has not reset"), "{}", route.reason);
+        assert!(route.reason.contains("The earlier step is unavailable"));
+        let marked = [ExhaustedStep {
+            step: StepId::PlannerCodexPlan,
+            until: 9000,
+        }];
+        assert_eq!(
+            step_of(route_planner(&codex_first, &marked)).step,
+            StepId::PlannerClaude
+        );
+        let mut windowed = codex_first.clone();
+        windowed[0].five_hour_used_percent = Some(CODEX_PLAN_MAX_FIVE_HOUR_PERCENT);
+        windowed[0].five_hour_resets_at = Some(1500);
+        let route = step_of(route_planner(&windowed, &[]));
+        assert_eq!(route.step, StepId::PlannerClaude);
+        assert!(
+            route.reason.contains("five-hour window"),
+            "{}",
+            route.reason
+        );
+        // The Claude cutoff still applies, and Codex takes over past it.
+        let cutoff = [
+            reading(AccountKind::CodexPlan, Some(10.0), Some(3000)),
+            reading(
+                AccountKind::ClaudePlan,
+                Some(100.0 - CLAUDE_ACCOUNT_CUTOFF_PERCENT),
+                Some(2000),
+            ),
+        ];
+        assert_eq!(
+            step_of(route_planner(&cutoff, &[])).step,
+            StepId::PlannerCodexPlan
+        );
+        // Both unavailable: one rejection per step.
+        let both = [
+            reading(AccountKind::CodexPlan, Some(100.0), Some(2000)),
+            reading(AccountKind::ClaudePlan, Some(100.0), Some(3000)),
+        ];
+        let RouteOutcome::Exhausted(rejections) = route_planner(&both, &[]) else {
+            panic!("both plans are spent");
+        };
+        assert_eq!(
+            rejections.iter().map(|r| r.step).collect::<Vec<_>>(),
+            [StepId::PlannerCodexPlan, StepId::PlannerClaude]
+        );
+        // The Codex plan flag turns the step off.
+        let RouteOutcome::Exhausted(rejections) = resolve_core(
+            Role::Planner,
+            Difficulty::Simple,
+            &[reading(AccountKind::ClaudePlan, Some(100.0), Some(3000))],
+            &[],
+            ApiHeadroom::default(),
+            1000,
+            (
+                StepId::configured,
+                false,
+                true,
+                ProviderCounts::default(),
+                false,
+            ),
+        ) else {
+            panic!("Claude is spent and Codex is off");
+        };
+        assert!(rejections.iter().any(|r| r.step == StepId::PlannerCodexPlan
+            && r.reason.contains("CODEX_PLAN_ROUTING_ENABLED")));
+    }
+
+    #[test]
+    fn planner_chain_parses_and_maps_its_step() {
+        assert_eq!(
+            StepId::parse("planner-codex-plan"),
+            Some(StepId::PlannerCodexPlan)
+        );
+        for step in PLANNER_STEPS {
+            assert_eq!(StepId::parse(step.id.as_str()), Some(step.id));
+            assert_eq!(step.id.account(), step.account);
+            assert!(step.id.configured());
+        }
+        assert_eq!(StepId::PlannerCodexPlan.label(), "Codex plan allowance");
+        assert_eq!(
+            provider_group("codex", MODEL_GPT_6_3_ASTRA, Some(CODEX_ACCOUNT_KEY_PLAN)),
+            Some(ProviderGroup::CodexPlan)
+        );
     }
 
     #[test]
@@ -1778,7 +2007,11 @@ mod tests {
         }
         assert!(StepId::ReviewerCodexPlan.configured());
         assert!(!step_parked(StepId::ReviewerCodexPlan), "Luna is offered");
-        assert!(step_parked(StepId::ImplementerCodexPlan), "Sol is parked");
+        assert!(!step_parked(StepId::ImplementerCodexPlan), "Sol is offered");
+        assert!(
+            !step_parked(StepId::PlannerCodexPlan),
+            "Astra 6.3 is offered"
+        );
         assert!(StepId::ReviewerDeepSeek.configured());
         assert!(StepId::ReviewerFireworks.configured());
         let step = |id| REVIEWER_STEPS.iter().find(|step| step.id == id).unwrap();

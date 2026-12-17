@@ -375,6 +375,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             serde_json::to_value(ListSessionsResponse {
                 cursor: Sequence(123),
                 models: model_catalog(),
+                suggested_model: Some("opus".into()),
                 projects: vec![ProjectInfo {
                     project_id: "20000000-0000-4000-8000-000000000001".into(),
                     path: "/host/project".into(),

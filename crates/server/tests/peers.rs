@@ -16,6 +16,42 @@ impl DriverFactory for NeverSpawn {
         panic!("peer discovery must not start Claude")
     }
 }
+/// A Codex plan chat with a spent weekly reading, so role routing for these tests takes the
+/// Claude plan. The tests that cover the Codex plan build their own readings.
+fn spend_codex_plan(store: &Store) {
+    let project = store
+        .reader()
+        .unwrap()
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find_map(|session| session.project_id)
+        .unwrap();
+    store
+        .create_session_in(boblm_store::NewSession {
+            id: "codex-spent",
+            project_id: &project,
+            name: "",
+            agent: "codex",
+            model: "gpt-6.2-sol",
+            effort: None,
+            speed: None,
+            created_at: 2,
+        })
+        .unwrap();
+    store
+        .set_session_account("codex-spent", Some("codex-account"))
+        .unwrap();
+    store
+        .record_event(
+            "codex-spent",
+            "agent_event",
+            serde_json::json!({"type":"usage","weekly":{"usedPercent":100,"resetsAt":2_000_000_000}}),
+            1_793_448_000_000_i64,
+        )
+        .unwrap();
+}
+
 #[tokio::test]
 async fn mcp_discovery_requires_a_bound_caller_and_lists_other_sessions_without_starting_them() {
     let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
@@ -1172,6 +1208,7 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
     store
         .create_session("caller", temp.path().to_str().unwrap(), 1)
         .unwrap();
+    spend_codex_plan(&store);
     store
         .set_session_account(
             "caller",
@@ -1229,38 +1266,6 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
             1_793_448_000_000_i64,
         )
         .unwrap();
-    let project = store
-        .reader()
-        .unwrap()
-        .sessions()
-        .unwrap()
-        .into_iter()
-        .find(|session| session.id == "caller")
-        .and_then(|session| session.project_id)
-        .unwrap();
-    store
-        .create_session_in(boblm_store::NewSession {
-            id: "codex-meter",
-            project_id: &project,
-            name: "",
-            agent: "codex",
-            model: "gpt-6.1-sol",
-            effort: None,
-            speed: None,
-            created_at: 2,
-        })
-        .unwrap();
-    store
-        .set_session_account("codex-meter", Some("codex-account"))
-        .unwrap();
-    store
-        .record_event(
-            "codex-meter",
-            "agent_event",
-            serde_json::json!({"type":"usage","weekly":{"usedPercent":100,"resetsAt":2_000_000_000},"credits":{"hasCredits":true,"unlimited":false,"balance":0}}),
-            1_793_448_000_000_i64,
-        )
-        .unwrap();
     let repeated = tool_value(&call(&router, token, "caller", "spawn_subagent", args).await);
     assert_eq!(repeated["alreadyAccepted"], true);
     assert_eq!(repeated["routing"]["model"], boblm_tuning::MODEL_SONNET);
@@ -1276,8 +1281,8 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
     .await;
     assert_eq!(nested["result"]["isError"], true);
 
-    // With Sol parked and no usable Claude plan account, the spawn is refused with one
-    // reason per step. There is no DeepSeek step.
+    // With both plans spent, the spawn is refused with one reason per step. There is no
+    // DeepSeek step.
     let refusal = call(
         &router,
         token,
@@ -1288,7 +1293,10 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
     .await;
     assert_eq!(refusal["result"]["isError"], true);
     let text = refusal["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("its model is parked"), "{text}");
+    assert!(
+        text.contains("Codex plan weekly allowance is 100.0% used"),
+        "{text}"
+    );
     assert!(text.contains("Claude plan account A"), "{text}");
     assert!(!text.contains("DeepSeek"), "{text}");
     app.shutdown().await.unwrap();
@@ -1535,6 +1543,7 @@ async fn role_spawn_peer_creates_a_visible_root_with_the_resolved_choice() {
     store
         .create_session("caller", temp.path().to_str().unwrap(), 1)
         .unwrap();
+    spend_codex_plan(&store);
     let (inputs, _received) = tokio::sync::mpsc::unbounded_channel();
     let factory = Arc::new(SpawnFactory { inputs });
     let token = "peer-test-owner-token-only";
@@ -2512,6 +2521,7 @@ async fn planner_spawn_routes_to_opus_without_difficulty() {
     store
         .create_session("caller", temp.path().to_str().unwrap(), 1)
         .unwrap();
+    spend_codex_plan(&store);
     store
         .set_session_account(
             "caller",
@@ -2558,7 +2568,7 @@ async fn planner_spawn_routes_to_opus_without_difficulty() {
     let error = refused["result"]["content"][0]["text"].as_str().unwrap();
     assert!(
         error.contains(
-            "No planner model is available until the Claude reset at 2033-05-18 03:33:20 UTC"
+            "No planner model is available until the earliest plan reset at 2033-05-18 03:33:20 UTC"
         ),
         "{error}"
     );
@@ -2827,6 +2837,7 @@ fn claude_api_usage_never_becomes_a_subscription_reading_without_a_keyed_chat() 
         store.set_session_account(id, Some(account)).unwrap();
         store.record_event(id, "agent_event", serde_json::json!({"type":"usage","weekly":{"usedPercent":used,"resetsAt":4000000000_i64}}), 2).unwrap();
     }
+    spend_codex_plan(&store);
     let outcome = boblm_server::role_spawn::resolve_route(
         &store,
         boblm_tuning::Role::Planner,
@@ -2849,6 +2860,7 @@ async fn claude_spawns_choose_independently_of_a_parent_pinned_to_plan_b() {
     store
         .create_session("caller", temp.path().to_str().unwrap(), 1)
         .unwrap();
+    spend_codex_plan(&store);
     store
         .set_claude_account_key("caller", boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_B)
         .unwrap();
@@ -3087,14 +3099,18 @@ fn implementer_routes_across_plan_resets() {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_secs() as i64;
-    for (codex, a, b, a_used, exhaust_b, expected) in [
-        (1, 2, 3, 0.0, false, A),
-        (3, 1, 2, 0.0, false, A),
-        (3, 2, 1, 0.0, false, B),
-        (3, 1, 2, 98.0, false, B),
-        (3, 2, 1, 0.0, true, A),
-        (0, 1, 2, 0.0, false, A),
-        (1, 1, 2, 0.0, false, A),
+    // Each row: reset days for Codex, plan A and plan B, plan A's used percent, whether B is
+    // exhausted, and the account an implementer and a planner take. A tie goes to Codex for
+    // implementers and to Claude for planners, by table order.
+    const CODEX: &str = "codex-plan";
+    for (codex, a, b, a_used, exhaust_b, implementer, planner) in [
+        (1, 2, 3, 0.0, false, CODEX, CODEX),
+        (3, 1, 2, 0.0, false, A, A),
+        (3, 2, 1, 0.0, false, B, B),
+        (3, 1, 2, 98.0, false, B, B),
+        (3, 2, 1, 0.0, true, A, A),
+        (0, 1, 2, 0.0, false, A, A),
+        (1, 1, 2, 0.0, false, CODEX, A),
     ] {
         let temp = tempfile::tempdir().unwrap();
         let store = Store::open(temp.path().join("reset-route.sqlite")).unwrap();
@@ -3140,38 +3156,245 @@ fn implementer_routes_across_plan_resets() {
                 .exhaust_claude_account("claude-b", B, now + 86400, true)
                 .unwrap();
         }
-        let route = boblm_server::role_spawn::resolve_route(
-            &store,
-            Role::Implementer,
-            Difficulty::Simple,
-            boblm_server::role_spawn::EnabledAccounts {
-                plan: &[A, B],
-                api: &[],
-            },
-        )
-        .unwrap();
-        // Sol is parked, so a row where Codex resets first (or ties) says so and goes to
-        // Claude.
-        if codex > 0 && codex <= a.min(b) {
-            assert!(
-                route.reason.contains("its model is parked"),
-                "{}",
+        for (role, expected, claude_model, codex_model) in [
+            (
+                Role::Implementer,
+                implementer,
+                boblm_tuning::MODEL_SONNET,
+                boblm_tuning::MODEL_GPT_6_2_SOL,
+            ),
+            (
+                Role::Planner,
+                planner,
+                boblm_tuning::MODEL_OPUS,
+                boblm_tuning::MODEL_GPT_6_3_ASTRA,
+            ),
+        ] {
+            let route = boblm_server::role_spawn::resolve_route(
+                &store,
+                role,
+                Difficulty::Simple,
+                boblm_server::role_spawn::EnabledAccounts {
+                    plan: &[A, B],
+                    api: &[],
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                boblm_server::role_spawn::account_key_for_route(&route),
+                Some(expected),
+                "{role:?} {}",
                 route.reason
             );
+            assert_eq!(
+                route.model,
+                if route.account == AccountKind::ClaudePlan {
+                    claude_model
+                } else {
+                    codex_model
+                }
+            );
+            if expected == A {
+                assert!(route.reason.contains("Claude plan A"), "{}", route.reason);
+            }
+            if expected == B {
+                assert!(route.reason.contains("Claude plan B"), "{}", route.reason);
+            }
         }
+    }
+}
+
+/// A store with one Codex plan chat and one Claude plan A chat, each carrying a weekly usage
+/// reading that resets in the given number of days.
+fn rotation_store(
+    dir: &std::path::Path,
+    now: i64,
+    (codex_days, claude_days): (i64, i64),
+    (codex_used, claude_used): (f64, f64),
+) -> Store {
+    let store = Store::open(dir.join("rotation.sqlite")).unwrap();
+    store.create_session("fixture-root", "/fake", 1).unwrap();
+    let project = store
+        .reader()
+        .unwrap()
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == "fixture-root")
+        .unwrap()
+        .project_id
+        .unwrap();
+    for (id, agent, model, reset_days, used) in [
+        (
+            "codex-meter",
+            "codex",
+            "gpt-6.2-sol",
+            codex_days,
+            codex_used,
+        ),
+        ("claude-meter", "claude", "sonnet", claude_days, claude_used),
+    ] {
+        store
+            .create_session_in(boblm_store::NewSession {
+                name: id,
+                id,
+                project_id: &project,
+                agent,
+                model,
+                effort: None,
+                speed: None,
+                created_at: 1,
+            })
+            .unwrap();
+        let account = if agent == "claude" {
+            store
+                .set_claude_account_key(id, boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A)
+                .unwrap();
+            boblm_claude_driver::account::account_id().unwrap_or_else(|| id.into())
+        } else {
+            "codex-account".into()
+        };
+        store.set_session_account(id, Some(&account)).unwrap();
+        store
+            .record_event(
+                id,
+                "agent_event",
+                serde_json::json!({"type":"usage","weekly":{"usedPercent":used,"resetsAt":now + reset_days * 86_400}}),
+                2,
+            )
+            .unwrap();
+    }
+    store
+}
+
+#[test]
+fn the_suggested_chat_model_follows_the_plan_rotation_and_ignores_chat_caps() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let enabled = || boblm_server::role_spawn::EnabledAccounts {
+        plan: &[boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A],
+        api: &[],
+    };
+    for (days, used, expected) in [
+        // The plan that resets first decides, with the shipped tuning.
+        ((1, 3), (0.0, 0.0), Some(boblm_tuning::MODEL_GPT_6_3_ASTRA)),
+        ((3, 1), (0.0, 0.0), Some(boblm_tuning::MODEL_OPUS)),
+        // A plan with no allowance left falls through to the other.
+        ((1, 3), (100.0, 0.0), Some(boblm_tuning::MODEL_OPUS)),
+        ((3, 1), (0.0, 99.0), Some(boblm_tuning::MODEL_GPT_6_3_ASTRA)),
+        // Neither plan has allowance: no suggestion, so the browser keeps its default.
+        ((3, 1), (100.0, 100.0), None),
+    ] {
+        let temp = tempfile::tempdir().unwrap();
+        let store = rotation_store(temp.path(), now, days, used);
         assert_eq!(
-            boblm_server::role_spawn::account_key_for_route(&route),
-            Some(expected),
-            "{}",
-            route.reason
+            boblm_server::role_spawn::suggested_chat_model(&store, enabled()),
+            expected,
+            "{days:?} {used:?}"
         );
-        assert_eq!(route.account, AccountKind::ClaudePlan);
-        assert_eq!(route.model, boblm_tuning::MODEL_SONNET);
-        if expected == A {
-            assert!(route.reason.contains("Claude plan A"));
-        }
-        if expected == B {
-            assert!(route.reason.contains("Claude plan B"));
-        }
+        // The suggestion is the model a planner spawn gets, when no cap is in the way.
+        let planner = boblm_server::role_spawn::resolve_route(
+            &store,
+            boblm_tuning::Role::Planner,
+            boblm_tuning::Difficulty::Simple,
+            enabled(),
+        );
+        assert_eq!(planner.ok().map(|route| route.model), expected);
+    }
+    // A full Codex group sends planner spawns to Claude but never moves an owner chat.
+    let temp = tempfile::tempdir().unwrap();
+    let store = rotation_store(temp.path(), now, (1, 3), (0.0, 0.0));
+    let project = store
+        .reader()
+        .unwrap()
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == "fixture-root")
+        .unwrap()
+        .project_id
+        .unwrap();
+    for n in 0..boblm_tuning::MAX_OPEN_CODEX_PLAN_AGENTS {
+        let id = format!("full-{n}");
+        store
+            .create_session_in(boblm_store::NewSession {
+                name: &id,
+                id: &id,
+                project_id: &project,
+                agent: "codex",
+                model: "gpt-6.2-sol",
+                effort: None,
+                speed: None,
+                created_at: 1,
+            })
+            .unwrap();
+    }
+    let planner = boblm_server::role_spawn::resolve_route(
+        &store,
+        boblm_tuning::Role::Planner,
+        boblm_tuning::Difficulty::Simple,
+        enabled(),
+    )
+    .unwrap();
+    assert_eq!(
+        planner.model,
+        boblm_tuning::MODEL_OPUS,
+        "{}",
+        planner.reason
+    );
+    assert_eq!(
+        boblm_server::role_spawn::suggested_chat_model(&store, enabled()),
+        Some(boblm_tuning::MODEL_GPT_6_3_ASTRA)
+    );
+}
+
+#[tokio::test]
+async fn list_sessions_carries_the_suggested_model_and_omits_it_when_there_is_none() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let token = "peer-test-owner-token-only";
+    for (days, used, expected) in [
+        ((1, 3), (0.0, 0.0), Some("gpt-6.3-astra")),
+        ((3, 1), (0.0, 0.0), Some("opus")),
+        ((3, 1), (100.0, 100.0), None),
+    ] {
+        let temp =
+            tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
+        let store = rotation_store(temp.path(), now, days, used);
+        let app = App::open(store, Arc::new(NeverSpawn), token.into())
+            .await
+            .unwrap();
+        app.set_claude_accounts_for_tests(&[boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A], &[]);
+        let router = app.router(Some(temp.path().into()));
+        let response = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/commands/listSessions")
+                    .header("Authorization", format!("Bearer {token}"))
+                    .header("Content-Type", "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let list: serde_json::Value =
+            serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        assert_eq!(
+            list.get("suggestedModel").and_then(|value| value.as_str()),
+            expected,
+            "{days:?} {used:?}"
+        );
+        assert!(list["models"].as_array().is_some_and(|models| {
+            models.iter().any(|model| model["model"] == "gpt-6.3-astra")
+        }));
+        app.shutdown().await.unwrap();
     }
 }

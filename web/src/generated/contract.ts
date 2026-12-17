@@ -39,7 +39,7 @@ export type JobSnapshot = { readonly "available": boolean; readonly "tasks": Rea
 export type ListAccountUsage = Readonly<Record<string, never>>;
 export type ListDirectories = { readonly "path"?: string | null; };
 export type ListQuestions = Readonly<Record<string, never>>;
-export type ListSessionsResponse = { readonly "cursor"?: Sequence; readonly "models": ReadonlyArray<ModelOption>; readonly "projects": ReadonlyArray<ProjectInfo>; readonly "sessions": ReadonlyArray<SessionInfo>; };
+export type ListSessionsResponse = { readonly "cursor"?: Sequence; readonly "models": ReadonlyArray<ModelOption>; readonly "projects": ReadonlyArray<ProjectInfo>; readonly "sessions": ReadonlyArray<SessionInfo>; readonly "suggestedModel"?: string | null; };
 export type MessageAppendedEvent = { readonly "attachments"?: ReadonlyArray<AttachmentInfo>; readonly "content": string; readonly "delivery_state": DeliveryState; readonly "expired_from"?: (ExpiredFrom | null); readonly "expiry_reason"?: (ExpiryReason | null); readonly "role": Role; readonly "sender_session_id"?: string | null; readonly "uuid": string; };
 export type ModelEffortChangedEvent = { readonly "effort"?: string | null; readonly "model": string; readonly "speed"?: string | null; };
 export type ModelOption = { readonly "agent": Agent; readonly "efforts": ReadonlyArray<string>; readonly "label": string; readonly "model": string; readonly "speeds"?: ReadonlyArray<string>; };
@@ -901,6 +901,13 @@ export const contractSchema = {
             "$ref": "#/$defs/SessionInfo"
           },
           "type": "array"
+        },
+        "suggestedModel": {
+          "description": "The model a new owner chat should start with now, from the plan rotation (ADR 0023).\nAbsent when the server has no suggestion; the browser then keeps `limits.defaultModel`.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

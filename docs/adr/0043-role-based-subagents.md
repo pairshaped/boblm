@@ -12,10 +12,17 @@ use are turned off for new provider launches.
 
 ## Roles and efforts
 
-Planners take no difficulty and use Opus high on the Claude plan. They remain
-available until the Claude weekly allowance reaches the 2% cutoff, without a
-fallback. An exhausted planner request is refused with the
-Claude reset time. Missing readings and readings past reset count as available.
+Planners take no difficulty and run at `ROLE_PLANNER_EFFORT` (high). Two plan steps
+rotate: Opus on a Claude plan, and GPT-6.3 Astra on the Codex plan (`planner-codex-plan`).
+The planner takes the available step whose plan's weekly allowance resets first, by the
+same comparison as implementers (below). Ties and unknown or expired readings retain table
+order, which puts Opus first. The Claude step keeps the 2% cutoff and the
+per-account caps (ADR 0047); the Codex step keeps the five-hour window check and the
+Codex plan cap, like every Codex plan step. Missing readings and readings past reset count
+as available. A planner request with neither step available is refused with one reason per
+step and the earliest time a plan could take it: a weekly reset, a full Codex five-hour
+window passing or a quota mark expiring. The planner chain is also what a new owner chat
+suggests as its default model (ADR 0023).
 
 planner: only when the owner explicitly asks for a planner. Agents must not spawn
 one on their own initiative or because a workflow or skill says to plan. This is
@@ -29,7 +36,7 @@ regardless of provider: Sol 6.2 on the Codex plan or Sonnet on a Claude plan. So
 at high effort for either difficulty; Sonnet runs simple at medium and hard at high. Claude accounts retain their 2% cutoff and per-account caps (ADR
 0047). Compare Codex with the eligible account selected by Claude's reset-first
 selection. Known future resets sort before unknown or expired readings. Ties and
-unknowns retain table order: Codex before Claude, and Claude A before B.
+unknowns retain table order: Codex before Claude for implementers, and Claude A before B.
 Unavailable steps fall through to the next choice. The route reason reports the
 reset comparison and any availability rejection. While the
 `IMPLEMENTER_PREFER_CODEX_PLAN` tunable is true, implementers skip the reset
@@ -59,8 +66,8 @@ The two plan steps (3 and 6) pick their account the way the implementer steps do
 and available accounts only, earliest weekly reset first, and the per-account open-chat cap
 (`MAX_OPEN_CODEX_PLAN_AGENTS`, `MAX_OPEN_CLAUDE_PLAN_AGENTS`; plan reviewers count toward
 them like any other plan chat). The Codex plan step has no weekly reviewer ceiling: it uses
-the Codex plan like any other Codex plan work, until the plan is exhausted. Both Codex plan
-steps also skip the plan while its five-hour window is at or past
+the Codex plan like any other Codex plan work, until the plan is exhausted. Every Codex plan
+step (reviewer, implementer and planner) also skips the plan while its five-hour window is at or past
 `CODEX_PLAN_MAX_FIVE_HOUR_PERCENT` (95%) and its reset is still ahead, because Codex rejects
 every turn until that window resets. A five-hour reading with no reset time never blocks. The Claude plan step
 keeps the CLAUDE_ACCOUNT_CUTOFF_PERCENT (2%) cutoff and also skips any Claude plan account
@@ -107,11 +114,12 @@ remain readable. Reviewers do independent code review; implementers own
 implementation and repairs.
 
 `CODEX_PLAN_ROUTING_ENABLED` and `OPENAI_API_ROUTING_ENABLED` are documented
-tunables, both on. The first gates both Codex plan steps; the second gates Luna API
+tunables, both on. The first gates every Codex plan step (implementer, planner and reviewer); the second gates Luna API
 reviews on the OpenAI API grant. A step whose model is in `PARKED_MODELS` is unavailable
-even while its flag is on, so while Sol is parked implementers run on Sonnet. Parked models keep their labels on stored chats, but no chat can be
-created with or switched to them. Restoring a model means moving its entry back into
-`MODELS` and turning on its flag. The route reason names the flag when one is off, for
+even while its flag is on. Sol 6.2 and Astra 6.3 are offered, so the implementer and planner
+plan steps are live. Parked models (Astra 6.2, Sol 6.1 and Terra) keep their labels on stored chats, but no chat can be
+created with or switched to them. Parking a model means moving its entry from `MODELS` into
+`PARKED_MODELS`, which turns every step that names it off; restoring it moves the entry back. The route reason names the flag when one is off, for
 example "disabled by CODEX_PLAN_ROUTING_ENABLED", and says the model is parked when
 that is the cause. The Codex driver stays in
 place. There is no settings screen (ADR 0018).
@@ -231,7 +239,7 @@ The caps are `OPENAI_API_MAX_ACTIVE_REVIEWERS` (4) for Luna API,
 `MAX_OPEN_HAIKU_API_AGENTS` (3) per Claude API account,
 `MAX_OPEN_CODEX_PLAN_AGENTS` (10), `MAX_OPEN_CLAUDE_PLAN_AGENTS` (16) per Claude
 plan account, `MAX_OPEN_DSF_API_AGENTS` (5) and `MAX_OPEN_DSF_FIREWORKS_AGENTS` (5).
-Codex plan includes Sol 6.2 implementers and Luna reviewers; every open session on it counts
+Codex plan includes Sol 6.2 implementers, Astra 6.3 planners and Luna reviewers; every open session on it counts
 toward its cap.
 Claude plan includes Sonnet implementers, Opus planners and Haiku reviewers, with independent caps
 for accounts A and B. Haiku API also has independent caps for accounts A and B.

@@ -164,6 +164,12 @@ export type Model = {
   connectionGeneration: number;
   sessions: ReadonlyArray<SessionInfo>;
   models: ReadonlyArray<ModelOption>;
+  /**
+   * The model the server suggests for a new chat, from the plan rotation (ADR 0023). Set by
+   * each chat-list reply and never remembered across a reload; null until one arrives, and
+   * then `limits.defaultModel` applies.
+   */
+  suggestedModel: string | null;
   projects: ReadonlyArray<ProjectInfo>;
   /** The open New chat dialog: which project it is for and what is picked so far. */
   newChat: ({ projectId: string; name: string } & Choice) | null;
@@ -536,6 +542,7 @@ export function initial(
     orderGeneration: 0,
     sessions: cachedList?.sessions ?? [],
     models: cachedList?.models ?? [],
+    suggestedModel: null,
     projects: cachedList?.projects ?? [],
     newChat: null,
     renameChat: null,
@@ -1634,7 +1641,12 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
     case "openNewChat": {
       const offered = (m: string | undefined) =>
         model.models.find((option) => option.model === m);
-      const first = offered(limits.defaultModel) ?? model.models[0];
+      // The server's suggestion follows the plan rotation; a model the catalog no longer offers
+      // falls back to the compiled default.
+      const first =
+        offered(model.suggestedModel ?? undefined) ??
+        offered(limits.defaultModel) ??
+        model.models[0];
       if (!first) return [model, []];
       return [
         {
@@ -2771,11 +2783,14 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
           cursor?: number;
           sessions: ReadonlyArray<SessionInfo>;
           models: ReadonlyArray<ModelOption>;
+          suggestedModel?: string;
           projects: ReadonlyArray<ProjectInfo>;
         };
         next = {
           ...next,
           ...list,
+          // A reply with no suggestion clears the last one; it must not outlive its reading.
+          suggestedModel: list.suggestedModel ?? null,
           listCursor: list.cursor ?? 0,
           listGeneration: next.listGeneration + 1,
         };

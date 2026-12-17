@@ -845,6 +845,10 @@ mod routing_tests {
             CLAUDE_ACCOUNT_KEY_PLAN_A
         );
         store.set_archived(&a[0], false).unwrap();
+        // Only the Claude accounts are under test; the Codex plan step is out of the way.
+        store
+            .mark_role_step_exhausted(StepId::PlannerCodexPlan, 4_000_000_000, 1, "fixture")
+            .unwrap();
         let route_error = crate::role_spawn::resolve_route(
             &store,
             Role::Planner,

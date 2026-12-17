@@ -344,7 +344,7 @@ pub const ROLE_IMPLEMENTER_CODEX_EFFORT: &str = "high";
 pub const ROLE_IMPLEMENTER_HARD_EFFORT: &str = "high";
 /// Effort for a simple implementer subagent on the Claude (Sonnet) step.
 pub const ROLE_IMPLEMENTER_SIMPLE_EFFORT: &str = "medium";
-/// Fixed effort for Opus planning and hard design questions.
+/// Fixed effort for planning and hard design questions, on Opus and on GPT-6.3 Astra.
 pub const ROLE_PLANNER_EFFORT: &str = "high";
 /// Effort for the DeepSeek reviewer fallback on DeepInfra (a Pi effort; see `PI_EFFORTS`).
 pub const ROLE_REVIEWER_DEEPSEEK_EFFORT: &str = "high";
@@ -390,10 +390,12 @@ pub const MODEL_DEEPSEEK_V41_FLASH_FIREWORKS: &str =
 pub const MODEL_GPT_6_1_SOL: &str = "gpt-6.1-sol";
 /// Model ID for GPT-6.1 Terra.
 pub const MODEL_GPT_6_1_TERRA: &str = "gpt-6.1-terra";
-/// Model ID for GPT-6.2 Astra, offered in the catalog only (no role routes to it).
+/// Model ID for GPT-6.2 Astra, parked.
 pub const MODEL_GPT_6_2_ASTRA: &str = "gpt-6.2-astra";
 /// Model ID for GPT-6.2 Sol, the Codex default and the implementer plan step's model.
 pub const MODEL_GPT_6_2_SOL: &str = "gpt-6.2-sol";
+/// Model ID for GPT-6.3 Astra, the planner Codex plan step's model.
+pub const MODEL_GPT_6_3_ASTRA: &str = "gpt-6.3-astra";
 /// Model ID for GPT-6 Luna, used by the reviewer API step.
 pub const MODEL_GPT_6_LUNA: &str = "gpt-6-luna";
 /// Claude Code alias for the current Claude Fable model (Fable 5.2).
@@ -434,6 +436,20 @@ pub const MODELS: &[ModelSpec] = &[
         agent: "claude",
         efforts: CLAUDE_EFFORTS,
         speeds: &[],
+    },
+    ModelSpec {
+        id: MODEL_GPT_6_2_SOL,
+        label: "sol",
+        agent: "codex",
+        efforts: CODEX_EFFORTS,
+        speeds: &["priority", "ultrafast"],
+    },
+    ModelSpec {
+        id: MODEL_GPT_6_3_ASTRA,
+        label: "astra",
+        agent: "codex",
+        efforts: CODEX_EFFORTS,
+        speeds: &["priority"],
     },
     ModelSpec {
         id: MODEL_GPT_6_LUNA,
@@ -508,15 +524,8 @@ pub fn pi_provider(model: &str) -> Option<&'static PiProvider> {
 /// step whose model is here is unavailable. Move an entry back into `MODELS` to offer it again.
 pub const PARKED_MODELS: &[ModelSpec] = &[
     ModelSpec {
-        id: MODEL_GPT_6_2_SOL,
-        label: "sol",
-        agent: "codex",
-        efforts: CODEX_EFFORTS,
-        speeds: &["priority", "ultrafast"],
-    },
-    ModelSpec {
         id: MODEL_GPT_6_2_ASTRA,
-        label: "astra",
+        label: "astra-6.2",
         agent: "codex",
         efforts: CODEX_EFFORTS,
         speeds: &["priority"],

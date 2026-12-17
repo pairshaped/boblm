@@ -144,6 +144,28 @@ pub fn resolve_route(
     difficulty: Difficulty,
     enabled: EnabledAccounts,
 ) -> Result<ChosenRoute, String> {
+    resolve_route_with(store, role, difficulty, enabled, true)
+}
+
+/// The model a new owner chat starts with: the one a planner spawn would get right now, so
+/// the owner's default follows the plan rotation (ADR 0023). It reads allowance readings and
+/// exhaustion marks only. Open-chat caps limit agent spawns, never owner chats, so they are
+/// ignored here. `None` when no planner model has allowance; the browser then keeps its
+/// compiled default.
+pub fn suggested_chat_model(store: &Store, enabled: EnabledAccounts) -> Option<&'static str> {
+    resolve_route_with(store, Role::Planner, Difficulty::Simple, enabled, false)
+        .ok()
+        .map(|route| route.model)
+}
+
+/// `resolve_route`, optionally ignoring the open-chat provider caps.
+fn resolve_route_with(
+    store: &Store,
+    role: Role,
+    difficulty: Difficulty,
+    enabled: EnabledAccounts,
+    apply_caps: bool,
+) -> Result<ChosenRoute, String> {
     let reader = store
         .reader()
         .map_err(|error| format!("Could not read account usage for role routing: {error}."))?;
@@ -152,9 +174,15 @@ pub fn resolve_route(
         .map_err(|error| format!("Could not read role exhaustion marks: {error}."))?;
     let mut readings = codex_readings(&reader)?;
     let now_ms = unix_millis();
-    let mut counts = reader.open_provider_counts().map_err(|error| {
-        format!("Could not count provider chats: {error}. Try again after storage is available.")
-    })?;
+    let mut counts = if apply_caps {
+        reader.open_provider_counts().map_err(|error| {
+            format!(
+                "Could not count provider chats: {error}. Try again after storage is available."
+            )
+        })?
+    } else {
+        boblm_tuning::ProviderCounts::default()
+    };
     counts.enabled_plan = [
         enabled
             .plan
@@ -235,7 +263,8 @@ pub fn resolve_route(
                 AccountKind::ClaudeApi => api,
                 _ => None,
             };
-            if role == Role::Implementer
+            if role != Role::Reviewer
+                && route.account == AccountKind::ClaudePlan
                 && let Some(account) = plan
             {
                 let label = if account.key == boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_B {
@@ -254,23 +283,39 @@ pub fn resolve_route(
                 .collect::<Vec<_>>()
                 .join(" ");
             if role == Role::Planner {
+                // The next time either plan could take a planner: a weekly reset, a full
+                // Codex five-hour window passing, or a quota mark expiring.
+                let codex = readings
+                    .iter()
+                    .filter(|reading| reading.account == AccountKind::CodexPlan);
                 let reset = accounts
                     .iter()
                     .filter_map(|account| account.resets_at.or(account.exhausted_until))
-                    .filter(|reset| *reset > now_ms / 1000)
+                    .chain(codex.clone().filter_map(|reading| reading.weekly_resets_at))
+                    .chain(codex.filter_map(|reading| {
+                        (reading.five_hour_used_percent
+                            >= Some(boblm_tuning::CODEX_PLAN_MAX_FIVE_HOUR_PERCENT))
+                        .then_some(reading.five_hour_resets_at)
+                        .flatten()
+                    }))
                     .chain(
                         exhausted
                             .iter()
-                            .filter(|mark| mark.step == StepId::PlannerClaude)
+                            .filter(|mark| {
+                                boblm_tuning::PLANNER_STEPS
+                                    .iter()
+                                    .any(|step| step.id == mark.step)
+                            })
                             .map(|mark| mark.until),
                     )
+                    .filter(|reset| *reset > now_ms / 1000)
                     .min();
                 let reset = reset
                     .and_then(|time| chrono::DateTime::from_timestamp(time, 0))
                     .map(|time| time.format("%Y-%m-%d %H:%M:%S UTC").to_string())
-                    .unwrap_or_else(|| "a time Claude has not reported".into());
+                    .unwrap_or_else(|| "a time the plans have not reported".into());
                 Err(format!(
-                    "No planner model is available until the Claude reset at {reset}. {reasons}"
+                    "No planner model is available until the earliest plan reset at {reset}. {reasons}"
                 ))
             } else {
                 let advice = if rejections

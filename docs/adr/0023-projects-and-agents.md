@@ -33,12 +33,34 @@ says to start a new chat to use the other agent. The catalog's Codex entries mat
 `codex app-server` reports through `model/list`, and a live check compares them.
 
 The New chat dialog, opened from a project, asks for the model (one list, grouped by agent) and
-the reasoning effort that model supports. Every new chat defaults to Opus at high
-effort (`DEFAULT_MODEL` and `DEFAULT_EFFORT`), including browsers with an earlier
-remembered choice. Chats created in the dialog start at Normal speed.
+the reasoning effort that model supports. The dialog opens on the server's suggested model
+(see "New chat default") at `DEFAULT_EFFORT` (high) when that model accepts it, including
+browsers with an earlier remembered choice. Chats created in the dialog start at Normal speed.
 Existing chats keep their stored model, effort and speed. Changing the model
 in the footer preserves the speed if the new model supports it and otherwise
 selects Normal.
+
+## New chat default
+
+A new owner chat starts on the model a planner spawn would get right now (ADR 0043): Opus on
+the Claude plan or GPT-6.3 Astra on the Codex plan, whichever plan's weekly allowance resets
+first, with the same cutoffs. The owner can still pick any model in the dialog, and running
+chats never change.
+
+The suggestion travels in the chat list. `listSessions` carries an optional `suggestedModel`
+beside the model catalog, so no endpoint, stream event or poll is added. The browser already
+refetches the list on connect, when a tab returns to the foreground, after a reconnect and when a subagent
+changes (ADR 0036), and each reply replaces the previous suggestion; a reply without one clears it.
+A suggestion is therefore as fresh as the last list the tab fetched, and the browser does not
+remember it across a reload. The dialog uses it only when the catalog offers that model. When no
+suggestion has arrived, is absent or is not offered, the browser uses `DEFAULT_MODEL` from
+tuning (contract).
+
+The server computes the suggestion with the planner resolver but reads allowance readings and
+quota marks only. The open-chat provider caps limit what agents may spawn and never an owner
+chat, so a full Codex or Claude group does not move the suggestion. When neither plan has
+allowance there is no suggestion, because an owner chat is still allowed on an exhausted plan
+and the compiled default stands.
 
 ## Claude accounts
 
@@ -106,13 +128,14 @@ and conversation changes use `agent_session_changed`.
 
 ## Model catalog and labels
 
-`MODELS` in `crates/tuning/src/lib.rs` offers exactly ten models: opus, fable (Claude Fable, currently 5.2), sonnet, haiku,
-sol (`gpt-6.2-sol`, also `CODEX_DEFAULT_MODEL`), astra (`gpt-6.2-astra`), sol-6.1 (`gpt-6.1-sol`),
-terra (`gpt-6.1-terra`), luna (`gpt-6-luna`) and Pi-backed dsf
-(`deepseek-ai/DeepSeek-V4.1-Flash-1214`). Each entry has a short `label` for tight places:
+`MODELS` in `crates/tuning/src/lib.rs` offers exactly nine models: opus, fable (Claude Fable, currently 5.2), sonnet, haiku,
+sol (`gpt-6.2-sol`, also `CODEX_DEFAULT_MODEL`), astra (`gpt-6.3-astra`), luna (`gpt-6-luna`) and the
+Pi-backed dsf (`deepseek-ai/DeepSeek-V4.1-Flash-1214`) and dsf-fw (the same model on Fireworks). Each entry has a short `label` for tight places:
 the model selectors, the drawer header and tool text. Tool text shows `label (id)` where there
-is room. Labels are unique, because `spawn_peer` resolves a catalog label to its model ID. Chats that
-stored `gpt-6.1-sol` keep it and it stays selectable as `sol-6.1`. Stored settings, routing state, Pi's models.json and every `model` argument keep
+is room. Labels are unique across `MODELS` and `PARKED_MODELS`, because `spawn_peer` resolves a catalog label to its model ID.
+`PARKED_MODELS` holds out-of-service models: astra-6.2 (`gpt-6.2-astra`), sol-6.1 (`gpt-6.1-sol`) and
+terra (`gpt-6.1-terra`). They keep their labels on stored chats, but no chat can be created with or
+switched to them. Stored settings, routing state, Pi's models.json and every `model` argument keep
 the full ID.
 
 A newer version replaces the ID in tuning and nothing else; the role table points at the same
