@@ -72,22 +72,11 @@ pub fn parse_role(role: &str, difficulty: Option<&str>) -> Result<(Role, Difficu
     }
 }
 
-/// Resolve a role from stored account readings, exhaustion marks and API headroom.
-pub fn resolve_route(
-    store: &Store,
-    role: Role,
-    difficulty: Difficulty,
-    enabled: EnabledAccounts,
-) -> Result<ChosenRoute, String> {
-    let reader = store
-        .reader()
-        .map_err(|error| format!("Could not read account usage for role routing: {error}."))?;
+/// The Codex plan and OpenAI API readings from stored account usage, as routing reads them.
+fn codex_readings(reader: &boblm_store::Reader) -> Result<Vec<AccountReading>, String> {
     let usages = reader
         .account_usages(None)
         .map_err(|error| format!("Could not read account usage for role routing: {error}."))?;
-    let exhausted = reader
-        .role_exhaustions()
-        .map_err(|error| format!("Could not read role exhaustion marks: {error}."))?;
     let sessions = reader
         .sessions()
         .map_err(|error| format!("Could not read account keys for role routing: {error}."))?;
@@ -127,6 +116,41 @@ pub fn resolve_route(
             five_hour_resets_at: usage.five_hour.as_ref().and_then(|window| window.resets_at),
         });
     }
+    Ok(readings)
+}
+
+/// Whether a reviewer step may run a web search now: the reviewer resolver's checks without
+/// its chat caps (`search_step_gate`), fed by the stored account readings and exhaustion marks.
+pub fn search_step_allowed(
+    store: &Store,
+    step: StepId,
+    now: i64,
+    gates: (bool, bool),
+) -> Result<(), String> {
+    let reader = store
+        .reader()
+        .map_err(|error| format!("Could not read account usage: {error}."))?;
+    let readings = codex_readings(&reader)?;
+    let exhausted = reader
+        .role_exhaustions()
+        .map_err(|error| format!("Could not read role exhaustion marks: {error}."))?;
+    boblm_tuning::search_step_gate(step, &readings, &exhausted, now, gates)
+}
+
+/// Resolve a role from stored account readings, exhaustion marks and API headroom.
+pub fn resolve_route(
+    store: &Store,
+    role: Role,
+    difficulty: Difficulty,
+    enabled: EnabledAccounts,
+) -> Result<ChosenRoute, String> {
+    let reader = store
+        .reader()
+        .map_err(|error| format!("Could not read account usage for role routing: {error}."))?;
+    let exhausted = reader
+        .role_exhaustions()
+        .map_err(|error| format!("Could not read role exhaustion marks: {error}."))?;
+    let mut readings = codex_readings(&reader)?;
     let now_ms = unix_millis();
     let mut counts = reader.open_provider_counts().map_err(|error| {
         format!("Could not count provider chats: {error}. Try again after storage is available.")

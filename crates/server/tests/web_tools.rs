@@ -647,3 +647,267 @@ async fn web_search_reports_a_missing_claude_key_without_echoing_secrets() {
     assert!(error.contains("keys.json"), "{error}");
     assert!(!error.contains("fictional-provider-value"), "{error}");
 }
+
+/// Write an executable fake `codex` that runs `body` as a shell script.
+fn fake_codex(dir: &std::path::Path, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("codex");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+const FAKE_CODEX_OK: &str = r#"
+case "$*" in *"--ephemeral"*"--json"*"-s read-only"*"-m gpt-6-luna"*"web_search=\"live\""*) ;; *) echo "bad args: $*" >&2; exit 2;; esac
+[ "$(pwd)" != "/" ] || exit 3
+printf '%s\n' '{"type":"item.completed","item":{"id":"e","type":"web_search","action":{"type":"search","query":"q"},"results":[{"url":"https://codex.test/","title":"C"}]}}'
+printf '%s\n' "{\"type\":\"item.completed\",\"item\":{\"id\":\"m\",\"type\":\"agent_message\",\"text\":\"codex answer home=$CODEX_HOME\"}}"
+"#;
+
+const PLAN_A: &str = boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A;
+
+const FAKE_CLAUDE_OK: &str = r#"
+case "$*" in *"--model haiku"*"--effort low"*"--no-session-persistence"*"--strict-mcp-config"*"--tools WebSearch"*"--allowedTools WebSearch"*) ;; *) echo "bad args: $*" >&2; exit 2;; esac
+printf '%s\n' '{"type":"system","subtype":"init","mcp_servers":[],"tools":["WebSearch"]}'
+printf '%s\n' '{"type":"user","tool_use_result":{"query":"q","results":[{"tool_use_id":"s","content":[{"title":"P","url":"https://plan.test/"}]}],"searchCount":1}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"plan answer"}'
+"#;
+
+/// A fake `codex` for the OpenAI API step: it answers only when run with the API provider
+/// overrides and the key in its environment, and never prints the key.
+const FAKE_CODEX_API: &str = r#"
+case "$*" in *"model_provider="*) ;; *) echo "no api overrides: $*" >&2; exit 2;; esac
+[ -n "$OPENAI_API_KEY" ] || { echo "no key" >&2; exit 3; }
+case "$*" in *"$OPENAI_API_KEY"*) echo "key on argv" >&2; exit 4;; esac
+printf '%s\n' '{"type":"item.completed","item":{"id":"e","type":"web_search","action":{"type":"search","query":"q"},"results":[{"url":"https://api.test/","title":"A"}]}}'
+printf '%s\n' '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"openai api answer"}}'
+"#;
+
+#[derive(Clone, Copy)]
+struct Fakes<'a> {
+    codex: &'a str,
+    claude: &'a str,
+    endpoint: &'a str,
+    /// Injected `(CODEX_PLAN_ROUTING_ENABLED, OPENAI_API_ROUTING_ENABLED)`.
+    gates: (bool, bool),
+}
+
+const DEAD: &str = "http://127.0.0.1:1/";
+
+impl<'a> Fakes<'a> {
+    /// Every step fails to start, with every routing flag on.
+    fn dead() -> Self {
+        Self {
+            codex: "/nonexistent/codex",
+            claude: "/nonexistent/claude",
+            endpoint: DEAD,
+            gates: (true, true),
+        }
+    }
+}
+
+async fn run_steps(
+    store: &Store,
+    home: &std::path::Path,
+    fakes: Fakes<'_>,
+) -> Result<serde_json::Value, String> {
+    let steps = web::SearchSteps {
+        store,
+        codex_plan_enabled: fakes.gates.0,
+        openai_api_enabled: fakes.gates.1,
+        codex_program: fakes.codex,
+        codex_plan_home: Some(home),
+        codex_api_home: Some(&home.join("api-home")),
+        codex_timeout: Duration::from_secs(10),
+        claude_accounts: &[API_A],
+        claude_endpoint: fakes.endpoint,
+        claude_timeout: Duration::from_secs(5),
+        claude_plan_accounts: &[PLAN_A],
+        claude_program: fakes.claude,
+        claude_plan_timeout: Duration::from_secs(10),
+    };
+    web::search_steps(
+        &steps,
+        "rust language",
+        |_| async { Ok("test-key".to_owned()) },
+        || async { Ok("sk-fake-openai-key".to_owned()) },
+    )
+    .await
+}
+
+fn fake_claude(dir: &std::path::Path, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt;
+    let path = dir.join("claude");
+    std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    path.to_str().unwrap().to_owned()
+}
+
+const FAIL: &str = "echo 'usage limit reached' >&2; exit 1";
+
+// None of these tests relies on the order of REVIEWER_STEPS: in each, only the step under test
+// can answer, and every other step fails or is gated off.
+
+#[tokio::test]
+async fn web_search_answers_from_the_codex_plan() {
+    let (temp, store) = search_store();
+    let codex = fake_codex(temp.path(), FAKE_CODEX_OK);
+    let fakes = Fakes {
+        codex: &codex,
+        gates: (true, false),
+        ..Fakes::dead()
+    };
+    let reply = run_steps(&store, temp.path(), fakes).await.unwrap();
+    let answer = reply["answer"].as_str().unwrap();
+    assert!(answer.contains("codex answer"), "{answer}");
+    assert!(answer.contains(temp.path().to_str().unwrap()), "{answer}");
+    assert_eq!(reply["sources"][0]["url"], "https://codex.test/");
+    assert_eq!(reply["searchCalls"], 1);
+    assert_eq!(reply["query"], "rust language");
+}
+
+#[tokio::test]
+async fn web_search_answers_from_the_openai_api_with_the_key_only_in_the_environment() {
+    let (temp, store) = search_store();
+    let codex = fake_codex(temp.path(), FAKE_CODEX_API);
+    // The plan step is off, so the API overrides in the fake's checks prove the API step ran.
+    let fakes = Fakes {
+        codex: &codex,
+        gates: (false, true),
+        ..Fakes::dead()
+    };
+    let reply = run_steps(&store, temp.path(), fakes).await.unwrap();
+    assert_eq!(reply["answer"], "openai api answer");
+    assert_eq!(reply["sources"][0]["url"], "https://api.test/");
+}
+
+#[tokio::test]
+async fn web_search_skips_a_step_whose_routing_flag_is_off() {
+    let (temp, store) = search_store();
+    let codex = fake_codex(temp.path(), FAKE_CODEX_OK);
+    let fakes = Fakes {
+        codex: &codex,
+        gates: (false, false),
+        ..Fakes::dead()
+    };
+    let error = run_steps(&store, temp.path(), fakes).await.unwrap_err();
+    assert!(
+        error.contains("disabled by CODEX_PLAN_ROUTING_ENABLED"),
+        "{error}"
+    );
+    assert!(
+        error.contains("disabled by OPENAI_API_ROUTING_ENABLED"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn web_search_marks_the_openai_api_step_when_it_is_out_of_credit_and_then_skips_it() {
+    let (temp, store) = search_store();
+    let codex = fake_codex(
+        temp.path(),
+        r#"echo 'You exceeded your current quota, please check your plan and billing details.' >&2; exit 1"#,
+    );
+    let fakes = Fakes {
+        codex: &codex,
+        gates: (false, true),
+        ..Fakes::dead()
+    };
+    let error = run_steps(&store, temp.path(), fakes).await.unwrap_err();
+    assert!(error.contains("exceeded your current quota"), "{error}");
+    let marks = store.reader().unwrap().role_exhaustions().unwrap();
+    assert!(
+        marks
+            .iter()
+            .any(|mark| mark.step == boblm_tuning::StepId::ReviewerOpenAiApi),
+        "{marks:?}"
+    );
+    let error = run_steps(&store, temp.path(), fakes).await.unwrap_err();
+    assert!(
+        error.contains("marked exhausted until Unix time"),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn web_search_falls_back_to_claude_api_when_codex_fails_or_runs_no_search() {
+    let (temp, store) = search_store();
+    let no_search = fake_codex(
+        temp.path(),
+        r#"printf '%s\n' '{"type":"item.completed","item":{"id":"m","type":"agent_message","text":"from memory"}}'"#,
+    );
+    let (base, server) = serve(Router::new().route("/v1/messages", post(messages_ok))).await;
+    let endpoint = format!("{base}/v1/messages");
+    for codex in [no_search.as_str(), "/nonexistent/codex"] {
+        let fakes = Fakes {
+            codex,
+            endpoint: &endpoint,
+            ..Fakes::dead()
+        };
+        let reply = run_steps(&store, temp.path(), fakes).await.unwrap();
+        assert!(
+            reply["answer"]
+                .as_str()
+                .unwrap()
+                .contains("model=claude-haiku-5-5")
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn web_search_uses_the_claude_plan_when_every_other_step_fails() {
+    let (temp, store) = search_store();
+    let codex = fake_codex(temp.path(), FAIL);
+    let claude = fake_claude(temp.path(), FAKE_CLAUDE_OK);
+    let (base, server) =
+        serve(Router::new().route("/v1/messages", post(messages_provider_error))).await;
+    let endpoint = format!("{base}/v1/messages");
+    let fakes = Fakes {
+        codex: &codex,
+        claude: &claude,
+        endpoint: &endpoint,
+        ..Fakes::dead()
+    };
+    let reply = run_steps(&store, temp.path(), fakes).await.unwrap();
+    server.abort();
+    assert_eq!(reply["answer"], "plan answer");
+    assert_eq!(reply["sources"][0]["url"], "https://plan.test/");
+    assert_eq!(reply["searchCalls"], 1);
+}
+
+#[tokio::test]
+async fn web_search_with_every_step_failed_names_each_reason_and_the_resets() {
+    let (temp, store) = search_store();
+    let codex = fake_codex(temp.path(), FAIL);
+    let claude = fake_claude(temp.path(), "echo 'plan limit reached' >&2; exit 1");
+    let (base, server) =
+        serve(Router::new().route("/v1/messages", post(messages_provider_error))).await;
+    let endpoint = format!("{base}/v1/messages");
+    let fakes = Fakes {
+        codex: &codex,
+        claude: &claude,
+        endpoint: &endpoint,
+        gates: (true, true),
+    };
+    let error = run_steps(&store, temp.path(), fakes).await.unwrap_err();
+    server.abort();
+    assert!(error.contains("OpenAI API credit: codex exited"), "{error}");
+    assert!(
+        error.contains("Codex plan allowance: codex exited"),
+        "{error}"
+    );
+    assert!(error.contains("usage limit reached"), "{error}");
+    assert!(error.contains("Claude API credit:"), "{error}");
+    assert!(
+        error.contains("Claude plan allowance: claude exited"),
+        "{error}"
+    );
+    assert!(error.contains("plan limit reached"), "{error}");
+    assert!(error.contains("monthly credit reset"), "{error}");
+    assert!(!error.contains("sk-fake-openai-key"), "{error}");
+    assert!(
+        !error.contains("DeepSeek") && !error.contains("Fireworks"),
+        "{error}"
+    );
+}

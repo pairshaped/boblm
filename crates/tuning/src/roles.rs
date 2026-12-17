@@ -1030,6 +1030,63 @@ fn implementer_reset_reason(
     format!("{}; {}. {why}.", describe(chosen), describe(other))
 }
 
+/// The reviewer steps web_search walks, in `REVIEWER_STEPS` order. The DeepSeek and Fireworks
+/// steps have no search, so they are skipped.
+pub fn search_steps() -> impl Iterator<Item = &'static RoleStep> {
+    REVIEWER_STEPS.iter().filter(|step| {
+        !matches!(
+            step.id,
+            StepId::ReviewerDeepSeek | StepId::ReviewerFireworks
+        )
+    })
+}
+
+/// Whether a reviewer step may run a web search now, with the routing flags passed in so tests
+/// can inject them. It applies the resolver's checks that fit a search: routing flag, parked
+/// model, unexpired exhaustion mark, and the Codex plan's five-hour and weekly readings. Open
+/// chat and per-provider reviewer caps do not apply, because a search is not a chat. The Claude
+/// plan ceiling and Claude API credit pick an account, so the caller checks those per account;
+/// the OpenAI API headroom accounting is left alone. The error is a plain-English reason.
+pub fn search_step_gate(
+    id: StepId,
+    readings: &[AccountReading],
+    exhausted: &[ExhaustedStep],
+    now: i64,
+    (codex_enabled, openai_enabled): (bool, bool),
+) -> Result<(), String> {
+    let label = id.label();
+    let flag = match id {
+        StepId::ReviewerCodexPlan if !codex_enabled => Some("CODEX_PLAN_ROUTING_ENABLED"),
+        StepId::ReviewerOpenAiApi if !openai_enabled => Some("OPENAI_API_ROUTING_ENABLED"),
+        _ => None,
+    };
+    if let Some(flag) = flag {
+        return Err(format!("The {label} step is disabled by {flag}."));
+    }
+    if !id.configured() || step_parked(id) {
+        return Err(format!(
+            "The {label} step is not configured yet or its model is parked."
+        ));
+    }
+    if let Some(mark) = exhausted
+        .iter()
+        .find(|mark| mark.step == id && mark.until > now)
+    {
+        return Err(format!(
+            "The {label} step is marked exhausted until Unix time {}.",
+            mark.until
+        ));
+    }
+    if id == StepId::ReviewerCodexPlan {
+        let reading = readings
+            .iter()
+            .find(|reading| reading.account == AccountKind::CodexPlan);
+        codex_five_hour_check(reading, now)?;
+        weekly_plan_reason(AccountKind::CodexPlan, reading, now, None)?;
+    }
+    Ok(())
+}
+
 /// Refuse the Codex plan while its five-hour window is at or past
 /// `CODEX_PLAN_MAX_FIVE_HOUR_PERCENT` and has not reset. Codex rejects every turn until then,
 /// so routing there would start reviewers that fail at once.
@@ -1855,6 +1912,87 @@ mod tests {
         );
         // The shipped flag turns the step on: the ChatGPT Plus plan is for Luna reviews.
         const { assert!(CODEX_PLAN_ROUTING_ENABLED) };
+    }
+
+    #[test]
+    fn search_walks_the_reviewer_steps_without_the_deepseek_ones() {
+        let expected: Vec<_> = REVIEWER_STEPS
+            .iter()
+            .map(|step| step.id)
+            .filter(|id| !matches!(id, StepId::ReviewerDeepSeek | StepId::ReviewerFireworks))
+            .collect();
+        assert_eq!(
+            search_steps().map(|step| step.id).collect::<Vec<_>>(),
+            expected
+        );
+        assert!(expected.contains(&StepId::ReviewerOpenAiApi));
+        assert!(expected.contains(&StepId::ReviewerClaudeApi));
+        assert!(expected.contains(&StepId::ReviewerCodexPlan));
+        assert!(expected.contains(&StepId::ReviewerClaudePlan));
+    }
+
+    #[test]
+    fn search_gates_apply_flags_marks_and_the_codex_windows_but_no_chat_caps() {
+        let now = 1000;
+        let on = (true, true);
+        let gate = |id, readings: &[AccountReading], exhausted: &[ExhaustedStep], flags| {
+            search_step_gate(id, readings, exhausted, now, flags)
+        };
+        for id in [
+            StepId::ReviewerOpenAiApi,
+            StepId::ReviewerClaudeApi,
+            StepId::ReviewerCodexPlan,
+            StepId::ReviewerClaudePlan,
+        ] {
+            assert_eq!(gate(id, &[], &[], on), Ok(()), "{id:?}");
+            let mark = ExhaustedStep {
+                step: id,
+                until: now + 5,
+            };
+            assert!(
+                gate(id, &[], &[mark], on)
+                    .unwrap_err()
+                    .contains("exhausted")
+            );
+            let expired = ExhaustedStep {
+                step: id,
+                until: now,
+            };
+            assert_eq!(gate(id, &[], &[expired], on), Ok(()));
+        }
+        assert!(
+            gate(StepId::ReviewerOpenAiApi, &[], &[], (true, false))
+                .unwrap_err()
+                .contains("OPENAI_API_ROUTING_ENABLED")
+        );
+        assert!(
+            gate(StepId::ReviewerCodexPlan, &[], &[], (false, true))
+                .unwrap_err()
+                .contains("CODEX_PLAN_ROUTING_ENABLED")
+        );
+        let full = AccountReading {
+            five_hour_used_percent: Some(CODEX_PLAN_MAX_FIVE_HOUR_PERCENT),
+            five_hour_resets_at: Some(now + 60),
+            ..reading(AccountKind::CodexPlan, Some(10.0), Some(now + 100))
+        };
+        assert!(
+            gate(
+                StepId::ReviewerCodexPlan,
+                std::slice::from_ref(&full),
+                &[],
+                on
+            )
+            .unwrap_err()
+            .contains("five-hour")
+        );
+        let unknown_reset = AccountReading {
+            five_hour_resets_at: None,
+            ..full
+        };
+        assert_eq!(
+            gate(StepId::ReviewerCodexPlan, &[unknown_reset], &[], on),
+            Ok(())
+        );
     }
 
     #[test]

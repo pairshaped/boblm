@@ -739,6 +739,16 @@ pub const WEB_FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 pub const WEB_FETCH_USER_AGENT: &str = "boblm/0.1 (web_fetch)";
 /// `anthropic-version` header web_search sends to the Claude Messages API.
 pub const WEB_SEARCH_API_VERSION: &str = "2026-10-21";
+/// Reasoning effort web_search asks Luna for, on the Codex plan and the OpenAI API alike.
+pub const WEB_SEARCH_CODEX_EFFORT: &str = "low";
+/// Reasoning effort web_search asks Haiku for on a Claude plan account.
+pub const WEB_SEARCH_CLAUDE_PLAN_EFFORT: &str = "low";
+/// Most turns one web_search `claude -p` run may take (each search is one turn).
+pub const WEB_SEARCH_CLAUDE_PLAN_MAX_TURNS: u32 = 6;
+/// Time allowed for one web_search run through `claude -p` on a Claude plan account.
+pub const WEB_SEARCH_CLAUDE_PLAN_TIMEOUT: Duration = Duration::from_secs(90);
+/// Time allowed for one web_search run through `codex exec`, on either Luna account.
+pub const WEB_SEARCH_CODEX_TIMEOUT: Duration = Duration::from_secs(90);
 /// Longest answer text web_search returns, in characters.
 pub const WEB_SEARCH_MAX_ANSWER_CHARS: usize = 40_000;
 /// Longest query web_search accepts, in characters.
