@@ -227,12 +227,16 @@ fn resolve_route_with(
     } else {
         plan
     };
+    // When open-chat caps leave no candidate, keep the uncapped pick's reading, so the plan still
+    // sorts by its real reset and the resolver refuses it with the cap reason, not as an
+    // unknown reading.
+    let reading = plan.or_else(|| boblm_tuning::claude_accounts::choose(&accounts, now_ms / 1000));
     readings.push(AccountReading {
         account: AccountKind::ClaudePlan,
-        weekly_used_percent: plan
+        weekly_used_percent: reading
             .and_then(|account| account.used_percent)
-            .or_else(|| plan.is_none().then_some(100.0)),
-        weekly_resets_at: plan.and_then(|account| account.resets_at),
+            .or_else(|| reading.is_none().then_some(100.0)),
+        weekly_resets_at: reading.and_then(|account| account.resets_at),
         // Claude's five-hour window passes on its own and never moves work (ADR 0047).
         five_hour_used_percent: None,
         five_hour_resets_at: None,

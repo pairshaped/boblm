@@ -3398,3 +3398,91 @@ async fn list_sessions_carries_the_suggested_model_and_omits_it_when_there_is_no
         app.shutdown().await.unwrap();
     }
 }
+
+/// A Claude plan at its open-chat cap keeps its real reset for ordering, so the refusal names
+/// the cap instead of calling the reading unknown, and the implementer still goes to Codex.
+#[test]
+fn a_capped_claude_plan_names_its_cap_when_routing_moves_to_codex() {
+    use boblm_tuning::{CLAUDE_ACCOUNT_KEY_PLAN_A as A, Difficulty, Role, StepId};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path().join("capped-route.sqlite")).unwrap();
+    store.create_session("fixture-root", "/fake", 1).unwrap();
+    let project = store
+        .reader()
+        .unwrap()
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|s| s.id == "fixture-root")
+        .unwrap()
+        .project_id
+        .unwrap();
+    // Claude resets first (1 day) and has room; Codex resets later (3 days).
+    for (id, key, agent, days) in [
+        ("codex", "codex-plan", "codex", 3),
+        ("claude-a", A, "claude", 1),
+    ] {
+        store
+            .create_session_in(boblm_store::NewSession {
+                name: id,
+                id,
+                project_id: &project,
+                agent,
+                model: "sonnet",
+                effort: None,
+                speed: None,
+                created_at: 1,
+            })
+            .unwrap();
+        store.set_claude_account_key(id, key).unwrap();
+        let account_id = if key == A {
+            boblm_claude_driver::account::account_id().unwrap_or_else(|| id.into())
+        } else {
+            id.into()
+        };
+        store.set_session_account(id, Some(&account_id)).unwrap();
+        store.record_event(id, "agent_event", serde_json::json!({"type":"usage","weekly":{"usedPercent":10.0,"resetsAt":now + days * 86400}}), 2).unwrap();
+    }
+    // Fill plan A to its open-chat cap; the reading chat above already counts as one.
+    for n in 1..boblm_tuning::MAX_OPEN_CLAUDE_PLAN_AGENTS {
+        let id = format!("open-{n}");
+        store
+            .create_session_in(boblm_store::NewSession {
+                name: &id,
+                id: &id,
+                project_id: &project,
+                agent: "claude",
+                model: "opus",
+                effort: None,
+                speed: None,
+                created_at: 1,
+            })
+            .unwrap();
+        store.set_claude_account_key(&id, A).unwrap();
+    }
+    let route = boblm_server::role_spawn::resolve_route(
+        &store,
+        Role::Implementer,
+        Difficulty::Simple,
+        boblm_server::role_spawn::EnabledAccounts {
+            plan: &[A],
+            api: &[],
+        },
+    )
+    .unwrap();
+    assert_eq!(route.step, StepId::ImplementerCodexPlan, "{}", route.reason);
+    assert!(
+        route.reason.contains("chats open across all chats"),
+        "{}",
+        route.reason
+    );
+    assert!(
+        !route.reason.contains("unknown or expired"),
+        "{}",
+        route.reason
+    );
+}
