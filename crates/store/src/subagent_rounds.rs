@@ -5,16 +5,50 @@ mod sql;
 use crate::{Result, Store};
 use boblm_tuning::{SUBAGENT_ROUND_MAX_CALLS, SUBAGENT_ROUND_MAX_TOKENS};
 
+pub(crate) fn inherit_round(
+    tx: &rusqlite::Transaction<'_>,
+    source: &str,
+    replacement: &str,
+) -> Result<()> {
+    if let Some(old) = sql::current_round(tx, sql::CurrentRoundParams { session: source })?.pop()
+        && old.open == Some(1)
+        && let Some(new) = sql::current_round(
+            tx,
+            sql::CurrentRoundParams {
+                session: replacement,
+            },
+        )?
+        .pop()
+    {
+        sql::inherit_round(
+            tx,
+            sql::InheritRoundParams {
+                session: replacement,
+                round_seq: new.round_seq.unwrap_or(0),
+                tokens: old.tokens,
+                calls: old.calls,
+                paused: old.paused,
+            },
+        )?;
+    }
+    Ok(())
+}
+
 impl Store {
     /// Record one pause reason and parent report per round. The caller must own the
     /// session's delivery actor and interrupt it when this returns true.
     pub fn pause_runaway_subagent_round(&self, session: &str, now: i64) -> Result<bool> {
         let mut conn = self.writer.lock().map_err(|_| crate::Error::Poisoned)?;
         let tx = conn.transaction()?;
-        let Some(round) = sql::over_limit(&tx, sql::OverLimitParams { session })?.pop() else {
+        let Some(round) = sql::current_round(&tx, sql::CurrentRoundParams { session })?.pop()
+        else {
             return Ok(false);
         };
-        if round.tokens <= SUBAGENT_ROUND_MAX_TOKENS && round.calls <= SUBAGENT_ROUND_MAX_CALLS {
+        if round.open != Some(1)
+            || round.paused != 0
+            || (round.tokens <= SUBAGENT_ROUND_MAX_TOKENS
+                && round.calls <= SUBAGENT_ROUND_MAX_CALLS)
+        {
             return Ok(false);
         }
         let parent_session = round.parent_session_id.as_deref().ok_or_else(|| {
@@ -43,7 +77,7 @@ impl Store {
             &tx,
             sql::PauseRoundParams {
                 session,
-                round_seq: round.round_seq,
+                round_seq: round.round_seq.unwrap_or(0),
                 tokens: round.tokens,
                 calls: round.calls,
                 max_tokens: SUBAGENT_ROUND_MAX_TOKENS,

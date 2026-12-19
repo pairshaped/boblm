@@ -86,7 +86,7 @@ pub(crate) async fn upload(
     body: Body,
 ) -> ApiResult<AttachmentInfo> {
     let upload_id = boblm_runner::canonical_uuid(&upload_id)?;
-    app.handle(&session).await?;
+    app.delivery_handle(&session).await?;
     let name = header_text(&headers, "x-filename")
         .and_then(|raw| {
             percent_encoding::percent_decode_str(&raw)

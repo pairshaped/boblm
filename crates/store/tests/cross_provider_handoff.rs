@@ -1,0 +1,318 @@
+use boblm_store::{HandoffDestination, NewMessage, Store};
+
+#[test]
+fn cross_provider_cutover_keeps_the_receipt_and_moves_only_unconsumed_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("boblm.db")).unwrap();
+    store.create_session("source", "/", 1).unwrap();
+    for (id, state) in [
+        ("consumed", "started"),
+        ("sent", "dispatching"),
+        ("held", "queued"),
+    ] {
+        store
+            .append(NewMessage {
+                uuid: id,
+                session: "source",
+                role: "user",
+                content: id,
+                delivery_state: state,
+                created_at: 2,
+            })
+            .unwrap();
+    }
+    store
+        .request_cross_handoff(
+            "source",
+            &HandoffDestination {
+                source_reset: 10,
+                agent: "codex".into(),
+                model: "gpt-6.3-astra".into(),
+                effort: Some("high".into()),
+                account_key: "codex-plan".into(),
+            },
+            3,
+        )
+        .unwrap();
+    assert!(store.expire_stale("source", 40, 20).unwrap().is_empty());
+    let replacement = store
+        .finish_cross_handoff("source", "Summary", Some("/tmp/history.jsonl"), 4)
+        .unwrap();
+    assert_eq!(
+        store
+            .finish_cross_handoff("source", "Retry", None, 5)
+            .unwrap(),
+        replacement
+    );
+    let reader = store.reader().unwrap();
+    assert_eq!(reader.delivery_target("source").unwrap(), replacement);
+    assert_eq!(
+        reader.message("consumed").unwrap().unwrap().session,
+        "source"
+    );
+    let queued = reader.outstanding_messages(&replacement).unwrap();
+    assert!(queued[0].content.contains("Summary"));
+    assert!(queued[0].content.contains("/tmp/history.jsonl"));
+    assert_eq!(
+        queued[1..]
+            .iter()
+            .map(|row| (row.uuid.as_str(), row.delivery_state.as_str()))
+            .collect::<Vec<_>>(),
+        [("sent", "queued"), ("held", "queued")]
+    );
+}
+
+fn route(agent: &str, reset: i64) -> HandoffDestination {
+    let (model, account) = if agent == "codex" {
+        (
+            boblm_tuning::MODEL_GPT_6_2_SOL,
+            boblm_tuning::CODEX_ACCOUNT_KEY_PLAN,
+        )
+    } else {
+        (
+            boblm_tuning::MODEL_SONNET,
+            boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A,
+        )
+    };
+    HandoffDestination {
+        source_reset: reset,
+        agent: agent.into(),
+        model: model.into(),
+        effort: Some("high".into()),
+        account_key: account.into(),
+    }
+}
+
+fn acknowledge_bootstrap(store: &Store, id: &str, now: i64) {
+    let bootstrap = store
+        .reader()
+        .unwrap()
+        .outstanding_messages(id)
+        .unwrap()
+        .remove(0);
+    store
+        .record_event(
+            id,
+            "agent_event",
+            serde_json::json!({
+                "type": "command_lifecycle", "command_uuid": bootstrap.uuid, "state": "completed",
+            }),
+            now,
+        )
+        .unwrap();
+}
+
+#[test]
+fn cross_provider_parent_and_child_cut_over_concurrently_and_forward_after_pruning() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("boblm.db");
+    let store = Store::open(&db).unwrap();
+    store.create_session("parent", "/tmp", 1).unwrap();
+    let project = store
+        .reader()
+        .unwrap()
+        .sessions()
+        .unwrap()
+        .remove(0)
+        .project_id
+        .unwrap();
+    store
+        .spawn_peer(boblm_store::PeerSpawn {
+            request_id: "child".into(),
+            caller: "parent".into(),
+            project_id: project,
+            agent: "codex".into(),
+            account_key: Some(boblm_tuning::CODEX_ACCOUNT_KEY_PLAN.into()),
+            model: boblm_tuning::MODEL_GPT_6_2_SOL.into(),
+            effort: "high".into(),
+            speed: None,
+            role: Some("implementer".into()),
+            resolved: None,
+            arguments: r#"{"difficulty":"hard"}"#.into(),
+            title: "Worker".into(),
+            content: "work".into(),
+            created_at: 2,
+            parent_session_id: Some("parent".into()),
+            root_session_id: Some("parent".into()),
+            working_directory: Some("/tmp/elsewhere".into()),
+        })
+        .unwrap();
+    store.transition("child", "queued", "started").unwrap();
+    store
+        .record_event(
+            "child",
+            "agent_event",
+            serde_json::json!({"type":"result","subtype":"success"}),
+            3,
+        )
+        .unwrap();
+    store
+        .ask("open-question", "parent", "Which option?", &[], 3)
+        .unwrap();
+    store
+        .create_schedule(
+            boblm_store::NewSchedule {
+                id: "schedule",
+                session: "parent",
+                prompt: "Check in",
+                arguments: "{}",
+                interval_ms: None,
+                next_run_at: 50,
+                ends_at: None,
+                max_runs: None,
+                created_at: 3,
+            },
+            10,
+        )
+        .unwrap();
+
+    assert!(
+        store
+            .request_cross_handoff("parent", &route("codex", 50), 4)
+            .unwrap()
+    );
+    assert!(
+        store
+            .request_cross_handoff("child", &route("claude", 50), 4)
+            .unwrap()
+    );
+    let writer = Store::open(&db).unwrap();
+    let start = std::sync::Barrier::new(2);
+    let (parent, child) = std::thread::scope(|scope| {
+        let parent = scope.spawn(|| {
+            start.wait();
+            writer
+                .finish_cross_handoff("parent", "Parent summary", None, 5)
+                .unwrap()
+        });
+        start.wait();
+        let child = store
+            .finish_cross_handoff("child", "Child summary", None, 5)
+            .unwrap();
+        (parent.join().unwrap(), child)
+    });
+    let reader = store.reader().unwrap();
+    let sessions = reader.sessions().unwrap();
+    let successor = sessions.iter().find(|row| row.id == child).unwrap();
+    assert_eq!(
+        successor.parent_session_id.as_deref(),
+        Some(parent.as_str())
+    );
+    assert_eq!(successor.root_session_id.as_deref(), Some(parent.as_str()));
+    assert_eq!(successor.working_directory, "/tmp/elsewhere");
+    assert_eq!(
+        reader.question("open-question").unwrap().unwrap().session,
+        parent
+    );
+    assert_eq!(
+        reader.schedule("schedule").unwrap().unwrap().session,
+        parent
+    );
+    assert_eq!(
+        reader.last_peer_sender(&child).unwrap().as_deref(),
+        Some("parent")
+    );
+    let reports = reader.due_subagent_reports(50).unwrap();
+    assert_eq!(reports[0].parent_session, parent);
+    acknowledge_bootstrap(&store, &parent, 10);
+    acknowledge_bootstrap(&store, &child, 10);
+    assert!(reader.handoff_sources_due(9).unwrap().is_empty());
+    assert_eq!(reader.handoff_sources_due(10).unwrap().len(), 2);
+    store.delete_session("parent").unwrap();
+    store.delete_session("child").unwrap();
+    assert!(!reader.session_deleted(&child).unwrap());
+
+    assert!(
+        store
+            .request_cross_handoff(&parent, &route("claude", 100), 20)
+            .unwrap()
+    );
+    let last = store
+        .finish_cross_handoff(&parent, "Next summary", None, 21)
+        .unwrap();
+    assert_eq!(reader.delivery_target("parent").unwrap(), last);
+    let message = NewMessage {
+        uuid: "late-result",
+        session: "parent",
+        role: "user",
+        content: "Child's result",
+        delivery_state: "queued",
+        created_at: 22,
+    };
+    assert!(
+        matches!(store.append(NewMessage { ..message }), Err(boblm_store::Error::ChatMoved(id)) if id == last)
+    );
+    assert!(
+        store
+            .append(NewMessage {
+                session: &last,
+                ..message
+            })
+            .unwrap()
+    );
+    assert_eq!(
+        reader.message("late-result").unwrap().unwrap().session,
+        last
+    );
+    assert_eq!(
+        reader
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == child)
+            .unwrap()
+            .parent_session_id
+            .unwrap(),
+        last
+    );
+}
+
+#[test]
+fn cross_provider_replacement_is_exempt_from_the_open_chat_cap() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("boblm.db")).unwrap();
+    store.create_session("source", "/tmp", 1).unwrap();
+    let project = store
+        .reader()
+        .unwrap()
+        .sessions()
+        .unwrap()
+        .remove(0)
+        .project_id
+        .unwrap();
+    for index in 0..boblm_tuning::MAX_OPEN_CODEX_PLAN_AGENTS {
+        store
+            .create_session_on_account(
+                boblm_store::NewSession {
+                    id: &format!("existing-{index}"),
+                    project_id: &project,
+                    name: "Existing Codex",
+                    agent: "codex",
+                    model: boblm_tuning::MODEL_GPT_6_2_SOL,
+                    effort: None,
+                    speed: None,
+                    created_at: 2,
+                },
+                Some(boblm_tuning::CODEX_ACCOUNT_KEY_PLAN),
+            )
+            .unwrap();
+    }
+    store
+        .request_cross_handoff("source", &route("codex", 50), 3)
+        .unwrap();
+    let id = store
+        .finish_cross_handoff("source", "Summary", None, 4)
+        .unwrap();
+    assert_eq!(
+        store
+            .reader()
+            .unwrap()
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.id == id)
+            .unwrap()
+            .agent,
+        "codex"
+    );
+}

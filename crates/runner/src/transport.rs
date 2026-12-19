@@ -31,13 +31,18 @@ impl Failure {
             Error::Store(boblm_store::Error::AttachmentUnavailable) => "attachment_unavailable",
             Error::Store(boblm_store::Error::AttachmentConflict) => "attachment_conflict",
             Error::Store(boblm_store::Error::ChatDeletion(_)) => "chat_deletion",
+            Error::Store(boblm_store::Error::ChatMoved(_)) => "chat_moved",
+            Error::Store(boblm_store::Error::Handoff(_)) => "invalid",
             Error::Closed => "closed",
             Error::Invalid(_) => "invalid",
             _ => "io",
         };
         Self {
             kind: kind.into(),
-            message: error.to_string(),
+            message: match error {
+                Error::Store(boblm_store::Error::ChatMoved(destination)) => destination,
+                error => error.to_string(),
+            },
         }
     }
     fn into_error(self) -> Error {
@@ -45,6 +50,7 @@ impl Failure {
             "message_conflict" => Error::Store(boblm_store::Error::MessageConflict),
             "attachment_unavailable" => Error::Store(boblm_store::Error::AttachmentUnavailable),
             "attachment_conflict" => Error::Store(boblm_store::Error::AttachmentConflict),
+            "chat_moved" => Error::Store(boblm_store::Error::ChatMoved(self.message)),
             "chat_deletion" => Error::Store(boblm_store::Error::ChatDeletion(self.message)),
             "closed" => Error::Closed,
             "invalid" => Error::Invalid(self.message),

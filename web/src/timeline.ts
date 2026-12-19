@@ -114,6 +114,9 @@ export function projectEvents(
   for (const e of events) {
     eventAt = e.createdAt;
     const revision = snapshot ?? e.seq;
+    if (e.kind === "handoff_error") {
+      put({ key: `handoff-error-${e.seq}`, role: "system", text: e.payload.message, seq: e.seq, revision });
+    }
     if (e.kind === "message_appended") {
       put({
         key: e.payload.uuid,

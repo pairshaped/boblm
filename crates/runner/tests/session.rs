@@ -2660,7 +2660,8 @@ async fn persistent_runner_survives_client_shutdown_and_deduplicates_reconnectio
     let mut h = Harness::new();
     let runner = h.start().await;
     let owner = runner.handle();
-    let socket = h._temp.path().join("runner.sock");
+    let socket_dir = tempfile::tempdir().unwrap();
+    let socket = socket_dir.path().join("runner.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let host = tokio::spawn(boblm_runner::transport::serve(listener, owner.clone()));
     let proxy = RunningSession::attach(h.store.clone(), "s", socket.clone(), None)
@@ -2714,7 +2715,8 @@ async fn persistent_runner_lost_reply_never_replays_an_accepted_command() {
     let mut h = Harness::new();
     let runner = h.start().await;
     let owner = runner.handle();
-    let socket = h._temp.path().join("runner.sock");
+    let socket_dir = tempfile::tempdir().unwrap();
+    let socket = socket_dir.path().join("runner.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let host = tokio::spawn(boblm_runner::transport::serve(listener, owner.clone()));
     let bytes = serde_json::to_vec(&serde_json::json!({
@@ -2776,7 +2778,8 @@ async fn persistent_runner_recovery_keeps_an_explicit_stop_and_holds_schedules()
 #[tokio::test]
 async fn persistent_runner_unavailable_proxy_recovers_without_replaying_failed_input() {
     let mut h = Harness::new();
-    let socket = h._temp.path().join("offline.sock");
+    let socket_dir = tempfile::tempdir().unwrap();
+    let socket = socket_dir.path().join("offline.sock");
     let proxy = RunningSession::attach_unavailable(h.store.clone(), "s", socket.clone(), None)
         .await
         .unwrap();
@@ -3958,7 +3961,8 @@ async fn self_compact_crosses_persistent_runner_transport_without_steering() {
     let mut h = Harness::new();
     let runner = h.start().await;
     let owner = runner.handle();
-    let socket = h._temp.path().join("compact.sock");
+    let socket_dir = tempfile::tempdir().unwrap();
+    let socket = socket_dir.path().join("compact.sock");
     let listener = tokio::net::UnixListener::bind(&socket).unwrap();
     let host = tokio::spawn(boblm_runner::transport::serve(listener, owner.clone()));
     let proxy = RunningSession::attach(h.store.clone(), "s", socket, None)

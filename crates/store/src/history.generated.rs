@@ -26,7 +26,7 @@ pub struct BeforeParams<'a> {
 
 const BEFORE_SQL: &str = r"SELECT e.session, e.seq, e.kind, e.payload, e.created_at FROM events e
 WHERE e.session = ?1 AND e.seq < ?2 AND e.seq <= ?3 AND (
- e.kind IN ('message_appended', 'agent_session_changed') OR
+ e.kind IN ('message_appended', 'agent_session_changed', 'handoff_error') OR
  (e.kind = 'agent_event' AND (
   json_extract(e.payload, '$.type') IN ('assistant', 'user') OR
   (json_extract(e.payload, '$.type') = 'system' AND json_extract(e.payload, '$.subtype') IN ('compact_started', 'compact_boundary', 'compact_interrupted')) OR
@@ -87,7 +87,7 @@ pub struct AfterParams<'a> {
 
 const AFTER_SQL: &str = r"SELECT e.session, e.seq, e.kind, e.payload, e.created_at FROM events e
 WHERE e.session = ?1 AND e.seq > ?2 AND e.seq <= ?3 AND (
- e.kind IN ('message_appended', 'agent_session_changed') OR
+ e.kind IN ('message_appended', 'agent_session_changed', 'handoff_error') OR
  (e.kind = 'agent_event' AND (
   json_extract(e.payload, '$.type') IN ('assistant', 'user') OR
   (json_extract(e.payload, '$.type') = 'system' AND json_extract(e.payload, '$.subtype') IN ('compact_started', 'compact_boundary', 'compact_interrupted')) OR

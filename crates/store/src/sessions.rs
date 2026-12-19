@@ -86,13 +86,16 @@ pub(crate) fn insert_with_parent(
     } else if role.is_some() {
         sql::set_role(tx, sql::SetRoleParams { id: new.id, role })?;
     }
-    let created = serde_json::json!({
+    let mut created = serde_json::json!({
         "id": new.id,
         "working_directory": working_directory.unwrap_or(&project.path),
         "parent_session_id": parent.as_ref().map(|parent| parent.parent_session_id),
         "root_session_id": parent.as_ref().map(|parent| parent.root_session_id),
         "role": parent.as_ref().and_then(|parent| parent.role).or(role),
     });
+    if let Some(source) = crate::cross_handoff::source_for_replacement(tx, new.id)? {
+        created["handoff_source_id"] = source.into();
+    }
     crate::events::append(
         tx,
         new.id,
@@ -321,7 +324,11 @@ impl Store {
     }
 }
 
-fn set_one_archived(tx: &rusqlite::Transaction<'_>, id: &str, archived: bool) -> Result<()> {
+pub(crate) fn set_one_archived(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    archived: bool,
+) -> Result<()> {
     let current =
         crate::deletions::sql::archived(tx, crate::deletions::sql::ArchivedParams { id })?
             .pop()

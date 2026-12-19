@@ -34,12 +34,13 @@ export type ErrorInfo = { readonly "code": string; readonly "message": string; }
 export type EventPage = { readonly "cursor": Sequence; readonly "events": ReadonlyArray<StoredEvent>; readonly "hasMore": boolean; readonly "sessionId": string; readonly "status": SessionStatus; };
 export type ExpiredFrom = ("queued" | "uncertain");
 export type ExpiryReason = "idle_nudge_disabled";
+export type HandedOffEvent = { readonly "replacementSessionId": string; };
 export type IdleNudgeChangedEvent = { readonly "enabled": boolean; };
 export type JobSnapshot = { readonly "available": boolean; readonly "tasks": ReadonlyArray<BackgroundJob>; };
 export type ListAccountUsage = Readonly<Record<string, never>>;
 export type ListDirectories = { readonly "path"?: string | null; };
 export type ListQuestions = Readonly<Record<string, never>>;
-export type ListSessionsResponse = { readonly "cursor"?: Sequence; readonly "models": ReadonlyArray<ModelOption>; readonly "projects": ReadonlyArray<ProjectInfo>; readonly "sessions": ReadonlyArray<SessionInfo>; readonly "suggestedModel"?: string | null; };
+export type ListSessionsResponse = { readonly "cursor"?: Sequence; readonly "models": ReadonlyArray<ModelOption>; readonly "projects": ReadonlyArray<ProjectInfo>; readonly "sessions": ReadonlyArray<SessionInfo>; readonly "successors"?: {  }; readonly "suggestedModel"?: string | null; };
 export type MessageAppendedEvent = { readonly "attachments"?: ReadonlyArray<AttachmentInfo>; readonly "content": string; readonly "delivery_state": DeliveryState; readonly "expired_from"?: (ExpiredFrom | null); readonly "expiry_reason"?: (ExpiryReason | null); readonly "role": Role; readonly "sender_session_id"?: string | null; readonly "uuid": string; };
 export type ModelEffortChangedEvent = { readonly "effort"?: string | null; readonly "model": string; readonly "speed"?: string | null; };
 export type ModelOption = { readonly "agent": Agent; readonly "efforts": ReadonlyArray<string>; readonly "label": string; readonly "model": string; readonly "speeds"?: ReadonlyArray<string>; };
@@ -63,7 +64,7 @@ export type SecretResolvedEvent = { readonly "request_id": string; readonly "sta
 export type SendMessage = { readonly "attachments"?: ReadonlyArray<string>; readonly "content": string; readonly "messageId": string; readonly "sessionId": string; };
 export type SendMessageResponse = { readonly "accepted": boolean; readonly "messageId": string; readonly "status": SessionStatus; };
 export type Sequence = number;
-export type SessionCreatedEvent = { readonly "id": string; readonly "parent_session_id"?: string | null; readonly "role"?: string | null; readonly "root_session_id"?: string | null; readonly "working_directory": string; };
+export type SessionCreatedEvent = { readonly "handoff_source_id"?: string | null; readonly "id": string; readonly "parent_session_id"?: string | null; readonly "role"?: string | null; readonly "root_session_id"?: string | null; readonly "working_directory": string; };
 export type SessionInfo = { readonly "agent": Agent; readonly "agentSessionId"?: string | null; readonly "createdAt": number; readonly "idleNudgeEnabled"?: boolean | null; readonly "name": string; readonly "parentSessionId"?: string | null; readonly "projectId": string; readonly "role"?: string | null; readonly "rootSessionId"?: string | null; readonly "sessionId": string; readonly "status": SessionStatus; readonly "subagents"?: (SubagentSummary | null); readonly "workingDirectory": string; };
 export type SessionListEvent = ({ readonly "createdAt": number; readonly "kind": "deleted"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "created"; readonly "payload": SessionCreatedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "renamed"; readonly "payload": SessionRenamedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "archived"; readonly "payload": ArchiveChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "idle_nudge_changed"; readonly "payload": IdleNudgeChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "state_summary"; readonly "payload": SessionStatus; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "questions_changed"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "subagents_changed"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; });
 export type SessionRef = { readonly "sessionId": string; };
@@ -71,7 +72,7 @@ export type SessionRenamedEvent = { readonly "name": string; };
 export type SessionStatus = { readonly "accountKey"?: string | null; readonly "accountUsage"?: (AccountUsage | null); readonly "archived": boolean; readonly "dispatching": number; readonly "effort"?: string | null; readonly "heldReason"?: string | null; readonly "jobs"?: (JobSnapshot | null); readonly "model": string; readonly "promptSuggestion"?: string | null; readonly "queueHeld": boolean; readonly "queued": number; readonly "rejected": number; readonly "running": boolean; readonly "selectionPending": boolean; readonly "speed"?: string | null; readonly "stopping": boolean; readonly "turnActive": boolean; readonly "uncertain": number; readonly "usage"?: (UsageSnapshot | null); };
 export type SetIdleNudge = { readonly "enabled": boolean; readonly "sessionId": string; };
 export type SetModel = { readonly "effort"?: string | null; readonly "model": string; readonly "sessionId": string; readonly "speed"?: string | null; };
-export type StoredEvent = ({ readonly "createdAt": number; readonly "kind": "session_renamed"; readonly "payload": SessionRenamedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "session_created"; readonly "payload": SessionCreatedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "message_appended"; readonly "payload": MessageAppendedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "delivery_changed"; readonly "payload": DeliveryChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "agent_session_changed"; readonly "payload": AgentSessionChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "archive_changed"; readonly "payload": ArchiveChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "model_effort_changed"; readonly "payload": ModelEffortChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "delivery_rejected"; readonly "payload": DeliveryRejectedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "agent_event"; readonly "payload": JsonValue; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "driver_error"; readonly "payload": DriverErrorEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "model_error"; readonly "payload": DriverErrorEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "state_summary"; readonly "payload": SessionStatus; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "session_stopping"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "session_stopped"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "delivery_timeout"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "stop_timeout"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "questions_changed"; readonly "payload": JsonValue; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "secret_requested"; readonly "payload": SecretRequestedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "secret_resolved"; readonly "payload": SecretResolvedEvent; readonly "seq": Sequence; readonly "sessionId": string; });
+export type StoredEvent = ({ readonly "createdAt": number; readonly "kind": "session_renamed"; readonly "payload": SessionRenamedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "session_created"; readonly "payload": SessionCreatedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "message_appended"; readonly "payload": MessageAppendedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "delivery_changed"; readonly "payload": DeliveryChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "agent_session_changed"; readonly "payload": AgentSessionChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "archive_changed"; readonly "payload": ArchiveChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "model_effort_changed"; readonly "payload": ModelEffortChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "delivery_rejected"; readonly "payload": DeliveryRejectedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "agent_event"; readonly "payload": JsonValue; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "driver_error"; readonly "payload": DriverErrorEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "model_error"; readonly "payload": DriverErrorEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "handed_off"; readonly "payload": HandedOffEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "handoff_error"; readonly "payload": DriverErrorEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "state_summary"; readonly "payload": SessionStatus; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "session_stopping"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "session_stopped"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "delivery_timeout"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "stop_timeout"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "questions_changed"; readonly "payload": JsonValue; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "secret_requested"; readonly "payload": SecretRequestedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "secret_resolved"; readonly "payload": SecretResolvedEvent; readonly "seq": Sequence; readonly "sessionId": string; });
 export type SubagentHistory = { readonly "agentKey": string; readonly "before"?: (Sequence | null); readonly "sessionId": string; };
 export type SubagentHistoryPage = { readonly "agentKey": string; readonly "cursor": Sequence; readonly "events": ReadonlyArray<StoredEvent>; readonly "hasMore": boolean; readonly "sessionId": string; };
 export type SubagentSummary = { readonly "failures": number; readonly "open": number; readonly "questions": number; readonly "reportFailures": number; };
@@ -823,6 +824,18 @@ export const contractSchema = {
       ],
       "type": "string"
     },
+    "HandedOffEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "replacementSessionId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "replacementSessionId"
+      ],
+      "type": "object"
+    },
     "IdleNudgeChangedEvent": {
       "additionalProperties": false,
       "properties": {
@@ -901,6 +914,13 @@ export const contractSchema = {
             "$ref": "#/$defs/SessionInfo"
           },
           "type": "array"
+        },
+        "successors": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "The redirect directory includes previously deleted handoff sources.",
+          "type": "object"
         },
         "suggestedModel": {
           "description": "The model a new owner chat should start with now, from the plan rotation (ADR 0023).\nAbsent when the server has no suggestion; the browser then keeps `limits.defaultModel`.",
@@ -1436,6 +1456,12 @@ export const contractSchema = {
     "SessionCreatedEvent": {
       "additionalProperties": false,
       "properties": {
+        "handoff_source_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -2302,6 +2328,66 @@ export const contractSchema = {
             },
             "kind": {
               "const": "model_error",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/DriverErrorEvent"
+            },
+            "seq": {
+              "$ref": "#/$defs/Sequence"
+            },
+            "sessionId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "sessionId",
+            "seq",
+            "createdAt",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "createdAt": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "kind": {
+              "const": "handed_off",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/HandedOffEvent"
+            },
+            "seq": {
+              "$ref": "#/$defs/Sequence"
+            },
+            "sessionId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "sessionId",
+            "seq",
+            "createdAt",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "createdAt": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "kind": {
+              "const": "handoff_error",
               "type": "string"
             },
             "payload": {

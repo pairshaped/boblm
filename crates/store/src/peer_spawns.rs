@@ -69,6 +69,9 @@ impl crate::Store {
     pub fn spawn_peer(&self, request: PeerSpawn) -> crate::Result<bool> {
         let mut conn = self.writer.lock().map_err(|_| crate::Error::Poisoned)?;
         let tx = conn.transaction()?;
+        if crate::cross_handoff::blocks_spawn(&tx, &request.caller)? {
+            return Err(crate::Error::Handoff("This chat is handing off and cannot start another chat. Start new work from its replacement.".into()));
+        }
         if let Some(previous) = sql::lookup(
             &tx,
             sql::LookupParams {
@@ -175,6 +178,13 @@ impl crate::Store {
             "message_appended",
             serde_json::json!({"uuid":id,"role":"user","content":request.content,"delivery_state":"queued","sender_session_id":request.caller}),
             now,
+        )?;
+        sql::save_difficulty(
+            &tx,
+            sql::SaveDifficultyParams {
+                id,
+                arguments: Some(&request.arguments),
+            },
         )?;
         sql::receipt(
             &tx,

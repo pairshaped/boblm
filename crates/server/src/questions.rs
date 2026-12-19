@@ -60,6 +60,7 @@ async fn question_session(app: &App, root: &str, id: &str) -> Result<String, Api
     let root = root.to_owned();
     tokio::task::spawn_blocking(move || {
         let reader = store.reader()?;
+        let root = reader.delivery_target(&root)?;
         let owner = reader
             .question_owner_session(&id)?
             .ok_or_else(|| boblm_store::Error::QuestionMissing)?;
@@ -234,10 +235,11 @@ impl App {
                         return Ok(());
                     }
                 }
-                self.handle(&q.session)
-                    .await?
-                    .send_automated(&message_id, &content)
-                    .await?;
+                let (id, text) = (&message_id, &content);
+                self.deliver(&q.session, |handle| async move {
+                    handle.send_automated(id, text).await
+                })
+                .await?;
                 let store = self.store.clone();
                 tokio::task::spawn_blocking(move || store.accept_question_delivery(&q.id))
                     .await

@@ -4,7 +4,7 @@ SELECT CAST(COALESCE(MAX(seq), 0) AS INTEGER) AS cursor FROM events WHERE sessio
 -- func: before
 SELECT e.session, e.seq, e.kind, e.payload, e.created_at FROM events e
 WHERE e.session = @session AND e.seq < @position AND e.seq <= @snapshot AND (
- e.kind IN ('message_appended', 'agent_session_changed') OR
+ e.kind IN ('message_appended', 'agent_session_changed', 'handoff_error') OR
  (e.kind = 'agent_event' AND (
   json_extract(e.payload, '$.type') IN ('assistant', 'user') OR
   (json_extract(e.payload, '$.type') = 'system' AND json_extract(e.payload, '$.subtype') IN ('compact_started', 'compact_boundary', 'compact_interrupted')) OR
@@ -27,7 +27,7 @@ ORDER BY e.seq DESC LIMIT @limit;
 -- func: after
 SELECT e.session, e.seq, e.kind, e.payload, e.created_at FROM events e
 WHERE e.session = @session AND e.seq > @position AND e.seq <= @snapshot AND (
- e.kind IN ('message_appended', 'agent_session_changed') OR
+ e.kind IN ('message_appended', 'agent_session_changed', 'handoff_error') OR
  (e.kind = 'agent_event' AND (
   json_extract(e.payload, '$.type') IN ('assistant', 'user') OR
   (json_extract(e.payload, '$.type') = 'system' AND json_extract(e.payload, '$.subtype') IN ('compact_started', 'compact_boundary', 'compact_interrupted')) OR

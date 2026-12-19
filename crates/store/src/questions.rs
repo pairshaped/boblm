@@ -16,6 +16,9 @@ impl Store {
         let choices = serde_json::to_string(choices).map_err(std::io::Error::other)?;
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
         let tx = conn.transaction()?;
+        let target = crate::cross_handoff::delivery_target(&tx, session)?;
+        let session = target.as_str();
+
         if sql::edit_state(&tx, sql::EditStateParams { id })?
             .pop()
             .is_some_and(|q| q.retired)
@@ -158,6 +161,9 @@ impl Store {
     ) -> Result<Question> {
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
         let tx = conn.transaction()?;
+        let target = crate::cross_handoff::delivery_target(&tx, session)?;
+        let session = target.as_str();
+
         let old = sql::lookup(&tx, sql::LookupParams { id })?
             .pop()
             .filter(|q| q.session == session)
@@ -197,6 +203,9 @@ impl Store {
     pub fn discuss_question_later(&self, id: &str, session: &str, now: i64) -> Result<Question> {
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
         let tx = conn.transaction()?;
+        let target = crate::cross_handoff::delivery_target(&tx, session)?;
+        let session = target.as_str();
+
         let old = sql::lookup(&tx, sql::LookupParams { id })?
             .pop()
             .filter(|q| q.session == session)

@@ -298,22 +298,18 @@ impl App {
     /// message ID is derived from the request, so a repeat is harmless.
     async fn tell_chat(&self, request: &SecretRequest, status: &str, why: &str) {
         let id = derived_uuid(&format!("boblm secret\0{}\0{status}", request.id));
-        match self.handle(&request.session).await {
-            Ok(handle) => {
-                if let Err(error) = handle
-                    .send_automated(&id, &outcome_text(request, status, why))
-                    .await
-                {
-                    eprintln!(
-                        "server: could not tell chat {} about credential request {}: {error}",
-                        request.session, request.id
-                    );
-                }
-            }
-            Err(error) => eprintln!(
-                "server: chat {} is not running to hear about credential request {}: {}",
-                request.session, request.id, error.2
-            ),
+        let content = outcome_text(request, status, why);
+        let (id, content) = (&id, &content);
+        if let Err(error) = self
+            .deliver(&request.session, |handle| async move {
+                handle.send_automated(id, content).await
+            })
+            .await
+        {
+            eprintln!(
+                "BobLM could not notify chat {} about credential request {}: {error}.",
+                request.session, request.id
+            );
         }
     }
 

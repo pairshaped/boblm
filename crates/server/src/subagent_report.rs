@@ -286,7 +286,11 @@ impl App {
                 let Ok(status) = handle.status().await else {
                     continue;
                 };
-                if !child_quiet(&status) {
+                let moved = self
+                    .delivery_target(&report.child_session)
+                    .await
+                    .is_ok_and(|target| target != report.child_session);
+                if !moved && !child_quiet(&status) {
                     continue;
                 }
                 let child = report.child_session.clone();
@@ -340,16 +344,11 @@ impl App {
                 }
             };
             let id = report_message_id(&report.child_session, report.result_seq);
-            let parent = match self.handle(&report.parent_session).await {
-                Ok(parent) => parent,
-                Err(_) => {
-                    self.fail_report(&report, "The parent chat is no longer available.")
-                        .await;
-                    continue;
-                }
-            };
-            match parent
-                .send_from_peer(&id, &content, &report.child_session)
+            let (id, text, sender) = (&id, &content, &report.child_session);
+            match self
+                .deliver(&report.parent_session, |handle| async move {
+                    handle.send_from_peer(id, text, sender).await
+                })
                 .await
             {
                 Ok(_) => {

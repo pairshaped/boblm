@@ -23,6 +23,7 @@ fn text_of(value: &Value) -> &str {
 #[derive(Default)]
 pub struct Translator {
     turn: Option<String>,
+    consumed: std::collections::BTreeMap<String, Vec<String>>,
     /// A /compact command whose start is Codex announcing the compaction.
     compaction: Option<String>,
     /// The model Codex last reported for this thread, used to label token usage.
@@ -112,6 +113,19 @@ impl Translator {
             }
             "item/started" => {
                 let mut events = item_started(&params["item"]);
+                if let [
+                    Event::CommandLifecycle {
+                        command_uuid,
+                        state: LifecycleState::Started,
+                    },
+                ] = events.as_slice()
+                    && let Some(turn) = params["turnId"].as_str().or(self.turn.as_deref())
+                {
+                    let ids = self.consumed.entry(turn.to_owned()).or_default();
+                    if !ids.contains(command_uuid) {
+                        ids.push(command_uuid.clone());
+                    }
+                }
                 if text_of(&params["item"]["type"]) == "contextCompaction"
                     && let Some(command_uuid) = self.compaction.take()
                 {
@@ -131,7 +145,11 @@ impl Translator {
     }
 
     fn turn_completed(&mut self, turn: &Value) -> Vec<Event> {
-        self.turn = None;
+        let completed = turn["id"].as_str().or(self.turn.as_deref());
+        let ids = completed.and_then(|id| self.consumed.remove(id));
+        if completed == self.turn.as_deref() {
+            self.turn = None;
+        }
         let status = turn["status"].as_str().unwrap_or("completed");
         let mut events = Vec::new();
         if status == "failed" {
@@ -154,6 +172,16 @@ impl Translator {
             ),
             is_error: Some(status == "failed"),
         });
+        if turn["status"] == "completed" {
+            events.extend(
+                ids.into_iter()
+                    .flatten()
+                    .map(|command_uuid| Event::CommandLifecycle {
+                        command_uuid,
+                        state: LifecycleState::Completed,
+                    }),
+            );
+        }
         events
     }
 }

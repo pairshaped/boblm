@@ -4,6 +4,7 @@ pub mod sse;
 pub mod app;
 
 mod claude_move;
+mod cross_handoff;
 
 pub mod mcp;
 pub mod schedule;

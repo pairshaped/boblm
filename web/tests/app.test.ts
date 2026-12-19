@@ -34,6 +34,26 @@ const session: SessionInfo = {
     effort: null,
   },
 };
+
+test("a handoff redirects the open source to its replacement", () => {
+  const model = { ...initial("fixture-token"), sessions: [session], active: "s" };
+  const [next, effects] = update(model, {
+    type: "listEvent",
+    event: {
+      kind: "created",
+      sessionId: "replacement",
+      seq: 1,
+      createdAt: 1,
+      payload: {
+        id: "replacement",
+        working_directory: "/local/project",
+        handoff_source_id: "s",
+      },
+    },
+  });
+  assert.equal(next.active, "replacement");
+  assert.ok(effects.some((effect) => effect.type === "persistLastChat" && effect.id === "replacement"));
+});
 async function fixture(withProject = false) {
   const dom = new JSDOM('<div id="app"></div>', {
     pretendToBeVisual: true,

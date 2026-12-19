@@ -106,6 +106,22 @@ fn remember(key: (PathBuf, String), path: &Path) -> io::Result<()> {
     index.insert(key, path.to_owned());
     Ok(())
 }
+pub(crate) fn claude_root_path(root: &Path, id: &str) -> Option<PathBuf> {
+    if !identifier(id) {
+        return None;
+    }
+    let filename = format!("{id}.jsonl");
+    fs::read_dir(root)
+        .ok()?
+        .filter_map(Result::ok)
+        .find_map(|entry| {
+            if !entry.file_type().ok()?.is_dir() {
+                return None;
+            }
+            file_within(root, &entry.path().join(&filename)).ok()
+        })
+}
+
 fn codex_path(root: &Path, id: &str) -> io::Result<PathBuf> {
     if !identifier(id) {
         return Err(io::Error::new(

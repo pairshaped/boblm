@@ -1,4 +1,5 @@
 //! One serial command queue per session. SQLite work runs on blocking workers.
+mod cross_handoff;
 pub mod driver;
 pub mod events;
 pub mod transport;
@@ -131,6 +132,7 @@ enum Action {
         prefix: String,
     },
     Compact(Option<String>),
+    FinishHandoff(String, Option<String>),
     Send(String, String, Vec<String>, Option<String>),
     SendAutomated(String, String),
     SubagentResult(String, String),
@@ -153,6 +155,7 @@ enum Action {
 #[derive(Serialize, Deserialize)]
 enum Reply {
     Compact(CompactResult),
+    Replacement(String),
     Accepted(bool),
     Status(Status),
     Done,
@@ -163,6 +166,19 @@ struct Command {
 }
 impl SessionHandle {
     /// Queue an early compaction without steering, releasing a hold or clearing Stop.
+    pub async fn finish_handoff(
+        &self,
+        summary: String,
+        transcript: Option<String>,
+    ) -> Result<String> {
+        match self
+            .call(Action::FinishHandoff(summary, transcript))
+            .await?
+        {
+            Reply::Replacement(id) => Ok(id),
+            _ => Err(Error::Closed),
+        }
+    }
     pub async fn compact(&self, instructions: Option<&str>) -> Result<CompactResult> {
         match self
             .call(Action::Compact(instructions.map(str::to_owned)))
@@ -387,6 +403,9 @@ impl RunningSession {
             overflow_resume_used: false,
             outstanding_tools: HashSet::new(),
             provider_rejection: false,
+            bootstrap_turn: false,
+            check_cross_handoff: true,
+            handoff_fence: false,
             published_status: None,
             status_updates: None,
         };
@@ -410,6 +429,9 @@ impl RunningSession {
                 .any(|m| matches!(m.delivery_state.as_str(), "dispatching" | "uncertain"))
         {
             actor.release_hold();
+        }
+        if !actor.stopped && !actor.session().await?.archived {
+            actor.recover_handoff_control().await?;
         }
         // Stale input expires before anything can dispatch it, including after a long outage.
         actor.expire_stale().await?;
@@ -516,6 +538,9 @@ struct Actor {
     overflow_resume_used: bool,
     outstanding_tools: HashSet<String>,
     provider_rejection: bool,
+    bootstrap_turn: bool,
+    check_cross_handoff: bool,
+    handoff_fence: bool,
     published_status: Option<serde_json::Value>,
     status_updates: Option<watch::Sender<Status>>,
 }
@@ -634,6 +659,9 @@ impl Actor {
     /// When the oldest message that can still expire is due, never more than
     /// QUEUED_MESSAGE_SWEEP_INTERVAL away, so a suspended clock cannot delay expiry for long.
     fn expiry_deadline(&self) -> Option<Instant> {
+        if self.handoff_fence {
+            return None;
+        }
         let oldest = self
             .messages
             .values()
@@ -808,6 +836,7 @@ impl Actor {
                     let defer_stop = matches!(command.action, Action::Stop | Action::Archive(true));
                     let result = self.execute(command.action).await;
                     let succeeded = result.is_ok();
+                    let handed_off = matches!(&result, Ok(Reply::Replacement(_)));
                     if preparing && succeeded {
                         // Publish before acknowledging, then wait for the coordinator.
                         // No timer may write rows while the root commits its cascade.
@@ -815,12 +844,15 @@ impl Actor {
                         deletion_prepared = Some(self.status().await?);
                     }
                     let deleted = deleting && succeeded;
-                    let fatal = matches!(&result, Err(Error::Store(error)) if !error.is_busy() && !matches!(error, boblm_store::Error::MessageConflict | boblm_store::Error::ChatDeletion(_)))
+                    let fatal = matches!(&result, Err(Error::Store(error)) if !error.is_busy() && !matches!(error, boblm_store::Error::MessageConflict | boblm_store::Error::ChatDeletion(_) | boblm_store::Error::ChatMoved(_) | boblm_store::Error::Handoff(_)))
                         || matches!(&result, Err(Error::Task(_)));
                     if defer_stop && result.is_ok() && self.stop_deadline.is_some() {
                         self.stop_replies.push(command.reply);
                     } else {
                         let _ = command.reply.send(result);
+                    }
+                    if handed_off && self.driver.is_some() {
+                        self.disconnect().await?;
                     }
                     if deleted {
                         return Ok(());
@@ -835,7 +867,7 @@ impl Actor {
                     self.consume_event_batch(event).await?;
                 }
                 Wake::Expiry => self.expire_stale().await?,
-                Wake::Accounts => {}
+                Wake::Accounts => self.check_cross_handoff = true,
                 Wake::Deadline => {
                     if self.stop_deadline.is_some() {
                         eprintln!(
@@ -963,7 +995,17 @@ impl Actor {
                 }
                 Ok(Reply::Done)
             }
+            Action::FinishHandoff(summary, transcript) => Ok(Reply::Replacement(
+                self.finish_handoff(summary, transcript).await?,
+            )),
             Action::Send(uuid, content, attachments, sender) => {
+                let id = self.id.clone();
+                let target = self
+                    .db(move |store| store.reader()?.delivery_target(&id))
+                    .await?;
+                if target != self.id {
+                    return Err(boblm_store::Error::ChatMoved(target).into());
+                }
                 let uuid = canonical_uuid(&uuid)?;
                 let attachments = attachments
                     .iter()
@@ -1029,6 +1071,7 @@ impl Actor {
                         ) => Error::Invalid(error.to_string()),
                         error => error,
                     })?;
+                self.check_cross_handoff = true;
                 if accepted && owner {
                     self.archive_after_stop = false;
                 }
@@ -1058,6 +1101,10 @@ impl Actor {
                         "This chat is archived, so its queued messages cannot be released. Reopen it first.".into(),
                     ));
                 }
+                if !self.active && self.pending.is_empty() {
+                    self.recover_handoff_control().await?;
+                }
+                self.check_cross_handoff = true;
                 self.release_hold();
                 self.set_stopped(false).await?;
                 self.pump().await?;
@@ -1068,6 +1115,14 @@ impl Actor {
                 Ok(Reply::Done)
             }
             Action::Archive(archived) => {
+                let id = self.id.clone();
+                let target = self
+                    .db(move |store| store.reader()?.delivery_target(&id))
+                    .await?;
+                if target != self.id {
+                    return Err(boblm_store::Error::ChatMoved(target).into());
+                }
+
                 let id = self.id.clone();
                 self.db(move |store| store.set_archived(&id, archived))
                     .await?;
@@ -1590,17 +1645,46 @@ impl Actor {
         loop {
             // A queued compaction marker wins over concurrently accepted input.
             self.consume_ready_events().await?;
-            if self.compacting || self.stop_deadline.is_some() || self.session().await?.archived {
+            use boblm_store::HandoffFlow;
+            let archived = self.session().await?.archived;
+            let flow = if archived {
+                let id = self.id.clone();
+                self.db(move |store| store.reader()?.handoff_flow(&id))
+                    .await?
+            } else {
+                self.cross_handoff_flow().await?
+            };
+            self.handoff_fence = matches!(
+                flow,
+                HandoffFlow::Requested { .. } | HandoffFlow::Bootstrap(_)
+            );
+            if archived
+                || self.compacting
+                || self.stop_deadline.is_some()
+                || matches!(flow, HandoffFlow::Moved)
+                || self.bootstrap_turn
+            {
                 break;
             }
-            // A held chat still reaches the account check: a dead child on an account that
-            // ran out would otherwise wait there for the owner.
-            self.maybe_handoff_claude().await?;
+            if matches!(flow, HandoffFlow::Normal) {
+                self.maybe_handoff_claude().await?;
+            }
             if self.held {
                 break;
             }
             let idle = !self.active && self.pending.is_empty();
-            let next = if let Some(auto) = &self.auto_task {
+            let bootstrap = matches!(flow, HandoffFlow::Bootstrap(_));
+            let control = match &flow {
+                HandoffFlow::Requested { instruction, .. }
+                | HandoffFlow::Bootstrap(instruction) => Some(instruction),
+                _ => None,
+            };
+            let next = if let Some(instruction) = control {
+                self.messages
+                    .values()
+                    .find(|m| m.uuid == *instruction && m.delivery_state == "queued")
+                    .cloned()
+            } else if let Some(auto) = &self.auto_task {
                 idle.then(|| {
                     self.messages
                         .values()
@@ -1619,7 +1703,7 @@ impl Actor {
             };
             let Some(message) = next else { break };
             // A stale message must never reach the agent, even if its expiry wake has not run.
-            if message.created_at <= stale_cutoff() {
+            if control.is_none() && message.created_at <= stale_cutoff() {
                 self.expire_stale().await?;
                 continue;
             }
@@ -1716,7 +1800,12 @@ impl Actor {
                     .driver
                     .as_ref()
                     .is_some_and(|driver| driver.steers_wait_for_tool_boundary());
-            let (uuid, cutoff) = (message.uuid.clone(), stale_cutoff());
+            let cutoff = if control.is_some() {
+                i64::MIN
+            } else {
+                stale_cutoff()
+            };
+            let uuid = message.uuid.clone();
             if !self
                 .db(move |store| store.dispatch(&uuid, now(), cutoff))
                 .await?
@@ -1742,6 +1831,7 @@ impl Actor {
             );
             self.prompt_suggestion = None;
             self.active = true;
+            self.bootstrap_turn = bootstrap;
             if message.content.split_whitespace().next() == Some("/compact") {
                 // Protect the command before its asynchronous started notification.
                 self.compacting = true;
@@ -1889,6 +1979,7 @@ impl Actor {
             }
         }
         match event {
+            Event::Usage { .. } => self.check_cross_handoff = true,
             Event::PromptSuggestion { suggestion } => {
                 if !self.active {
                     self.prompt_suggestion = suggestion
@@ -1957,6 +2048,8 @@ impl Actor {
                     // pump starts an idle turn or steers at the next tool boundary.
                     self.refresh().await?;
                 }
+                self.check_cross_handoff |= !snapshot.tasks.is_empty()
+                    && self.jobs.as_ref().is_none_or(|jobs| jobs.tasks.is_empty());
                 self.jobs = Some(snapshot);
             }
             Event::System {
@@ -2054,6 +2147,7 @@ impl Actor {
                         | LifecycleState::Refused
                             if message.delivery_state == "dispatching" =>
                         {
+                            self.bootstrap_turn = false;
                             let automatic = self
                                 .auto_task
                                 .as_ref()
@@ -2078,6 +2172,7 @@ impl Actor {
                 }
             }
             Event::Result { subtype, is_error } => {
+                self.bootstrap_turn = false;
                 self.outstanding_tools.clear();
                 if is_error == Some(true) && self.provider_rejection {
                     self.mark_provider_exhaustion(false).await?;
@@ -2104,7 +2199,14 @@ impl Actor {
                         }
                         _ => {}
                     }
-                } else {
+                } else if {
+                    let id = self.id.clone();
+                    matches!(
+                        self.db(move |store| store.reader()?.handoff_flow(&id))
+                            .await?,
+                        boblm_store::HandoffFlow::Normal
+                    )
+                } {
                     self.maybe_auto_compact(
                         subtype.as_deref() == Some("context_overflow"),
                         succeeded,
@@ -2235,6 +2337,7 @@ impl Actor {
         self.prompt_suggestion = None;
         self.compacting = false;
         self.auto_task = None;
+        self.bootstrap_turn = false;
         self.outstanding_tools.clear();
         self.provider_rejection = false;
         if let Some(jobs) = self.jobs.take() {

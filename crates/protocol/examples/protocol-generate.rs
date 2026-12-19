@@ -383,6 +383,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     created_at: 1,
                 }],
                 sessions: vec![session.clone()],
+                successors: [("source".into(), session.session_id.clone())].into(),
             })?,
         ),
         ("SessionInfo", serde_json::to_value(session)?),
@@ -443,7 +444,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for (kind, payload) in [
         (
             "created",
-            json!({"id":"s","working_directory":"/host/project","parent_session_id":null,"root_session_id":null,"role":null}),
+            json!({"id":"s","working_directory":"/host/project","parent_session_id":null,"root_session_id":null,"role":null,"handoff_source_id":"source"}),
         ),
         ("renamed", json!({"name":"Work"})),
         ("archived", json!({"archived":true})),
@@ -472,7 +473,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("session_renamed", json!({"name":"Fixture session"})),
         (
             "session_created",
-            json!({"id":"s","working_directory":"/host/project","parent_session_id":null,"root_session_id":null,"role":null}),
+            json!({"id":"s","working_directory":"/host/project","parent_session_id":null,"root_session_id":null,"role":null,"handoff_source_id":"source"}),
         ),
         (
             "message_appended",

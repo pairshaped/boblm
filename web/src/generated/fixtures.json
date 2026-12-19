@@ -355,6 +355,9 @@
           "workingDirectory": "/host/project"
         }
       ],
+      "successors": {
+        "source": "s"
+      },
       "suggestedModel": "opus"
     }
   },
@@ -599,6 +602,7 @@
       "createdAt": 1,
       "kind": "created",
       "payload": {
+        "handoff_source_id": "source",
         "id": "s",
         "working_directory": "/host/project"
       },
@@ -784,6 +788,7 @@
       "createdAt": 1,
       "kind": "session_created",
       "payload": {
+        "handoff_source_id": "source",
         "id": "s",
         "working_directory": "/host/project"
       },

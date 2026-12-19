@@ -58,18 +58,22 @@ impl Store {
     ) -> Result<bool> {
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
         let tx = conn.transaction()?;
+        let target = crate::cross_handoff::delivery_target(&tx, message.session)?;
+        if target != message.session {
+            return Err(Error::ChatMoved(target));
+        }
         if let Some(existing) = sql::lookup(&tx, sql::LookupParams { uuid: message.uuid })?.pop() {
             let recorded_sender = sql::sender(
                 &tx,
                 sql::SenderParams {
-                    session: message.session,
+                    session: &existing.session,
                     uuid: message.uuid,
                 },
             )?
             .pop()
             .flatten();
             // Legacy messages have no sender metadata. Identical retries remain no-ops.
-            if existing.session != message.session
+            if crate::cross_handoff::delivery_target(&tx, &existing.session)? != message.session
                 || existing.role != message.role
                 || existing.content != message.content
                 || crate::attachments::linked_ids(&tx, message.uuid)? != attachments

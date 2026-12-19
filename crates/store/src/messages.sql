@@ -39,4 +39,6 @@ UPDATE messages SET human_input = 1 WHERE uuid = @uuid;
 UPDATE messages SET expired_at = @now, expired_from = delivery_state
 WHERE session = @session AND expired_at IS NULL AND delivery_state IN ('queued', 'uncertain')
 AND created_at <= @cutoff
+AND NOT EXISTS (SELECT 1 FROM cross_handoff_requests WHERE session = @session AND abandoned = 0)
+AND NOT EXISTS (SELECT 1 FROM session_successors WHERE replacement = @session AND completed_at IS NULL)
 RETURNING uuid, expired_from;

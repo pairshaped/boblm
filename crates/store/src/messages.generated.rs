@@ -252,6 +252,8 @@ pub struct ExpireStaleParams<'a> {
 const EXPIRE_STALE_SQL: &str = r"UPDATE messages SET expired_at = ?1, expired_from = delivery_state
 WHERE session = ?2 AND expired_at IS NULL AND delivery_state IN ('queued', 'uncertain')
 AND created_at <= ?3
+AND NOT EXISTS (SELECT 1 FROM cross_handoff_requests WHERE session = ?2 AND abandoned = 0)
+AND NOT EXISTS (SELECT 1 FROM session_successors WHERE replacement = ?2 AND completed_at IS NULL)
 RETURNING uuid, expired_from";
 
 #[derive(Debug, Clone, PartialEq)]

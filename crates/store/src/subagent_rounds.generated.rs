@@ -5,48 +5,91 @@ use rusqlite::{Connection, Result, params};
 use marmot::MutationConnection;
 
 #[derive(Debug)]
-pub struct OverLimitParams<'a> {
+pub struct CurrentRoundParams<'a> {
     pub session: &'a str,
 }
 
-const OVER_LIMIT_SQL: &str = r"-- Materialize the boundary once, rather than rescanning event history per call.
-WITH round AS MATERIALIZED (
+const CURRENT_ROUND_SQL: &str = r"WITH RECURSIVE parents(id) AS (
+ SELECT parent_session_id FROM sessions WHERE id = ?1
+ UNION ALL
+ SELECT h.source FROM session_successors h JOIN parents p ON h.replacement = p.id
+), round AS MATERIALIZED (
  SELECT s.name, s.parent_session_id,
-  (SELECT MAX(e.seq) FROM events e WHERE e.session = s.id
+  COALESCE((SELECT MAX(e.seq) FROM events e WHERE e.session = s.id
    AND e.kind = 'message_appended'
-   AND json_extract(e.payload, '$.sender_session_id') = s.parent_session_id) AS round_seq
+   AND json_extract(e.payload, '$.sender_session_id') IN (SELECT id FROM parents)), 0) AS round_seq
  FROM sessions s WHERE s.id = ?1 AND s.parent_session_id IS NOT NULL
 )
-SELECT round.name, round.parent_session_id, CAST(COALESCE(round.round_seq, 0) AS INTEGER) AS round_seq,
- CAST(COALESCE(SUM(c.input_tokens + c.cache_read_tokens + c.cache_write_tokens + c.output_tokens), 0) AS INTEGER) AS tokens,
- COUNT(*) AS calls
-FROM round JOIN usage_model_call c ON c.session = ?1 AND c.last_seq > round.round_seq
-WHERE NOT EXISTS (
- SELECT 1 FROM subagent_round_pauses p WHERE p.session = ?1 AND p.round_seq = round.round_seq
-)
+SELECT round.name, round.parent_session_id, CAST(round.round_seq AS INTEGER) AS round_seq,
+ CAST(COALESCE(SUM(c.input_tokens + c.cache_read_tokens + c.cache_write_tokens + c.output_tokens), 0)
+   + COALESCE(h.tokens, 0) AS INTEGER) AS tokens,
+ CAST(COUNT(c.last_seq) + COALESCE(h.calls, 0) AS INTEGER) AS calls,
+ CAST(COALESCE(h.paused, 0) OR EXISTS (
+   SELECT 1 FROM subagent_round_pauses p WHERE p.session = ?1 AND p.round_seq = round.round_seq
+ ) AS INTEGER) AS paused,
+ CAST(round.round_seq > 0 OR h.session IS NOT NULL AS INTEGER) AS open
+FROM round
+LEFT JOIN usage_model_call c ON c.session = ?1 AND c.last_seq > round.round_seq
+LEFT JOIN cross_handoff_rounds h ON h.session = ?1 AND h.round_seq = round.round_seq
 GROUP BY round.name, round.parent_session_id, round.round_seq";
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct OverLimitRow {
+pub struct CurrentRoundRow {
     pub name: String,
     pub parent_session_id: Option<String>,
-    pub round_seq: i64,
+    pub round_seq: Option<i64>,
     pub tokens: i64,
     pub calls: i64,
+    pub paused: i64,
+    pub open: Option<i64>,
 }
 
-pub fn over_limit(conn: &Connection, params: OverLimitParams<'_>) -> Result<Vec<OverLimitRow>> {
-    let mut stmt = conn.prepare_cached(OVER_LIMIT_SQL)?;
+pub fn current_round(
+    conn: &Connection,
+    params: CurrentRoundParams<'_>,
+) -> Result<Vec<CurrentRoundRow>> {
+    let mut stmt = conn.prepare_cached(CURRENT_ROUND_SQL)?;
     let rows = stmt.query_map(params![params.session], |row| {
-        Ok(OverLimitRow {
+        Ok(CurrentRoundRow {
             name: row.get(0)?,
             parent_session_id: row.get(1)?,
             round_seq: row.get(2)?,
             tokens: row.get(3)?,
             calls: row.get(4)?,
+            paused: row.get(5)?,
+            open: row.get(6)?,
         })
     })?;
     rows.collect()
+}
+
+#[derive(Debug)]
+pub struct InheritRoundParams<'a> {
+    pub session: &'a str,
+    pub round_seq: i64,
+    pub tokens: i64,
+    pub calls: i64,
+    pub paused: i64,
+}
+
+const INHERIT_ROUND_SQL: &str = r"INSERT INTO cross_handoff_rounds(session, round_seq, tokens, calls, paused)
+VALUES (?1, ?2, ?3, ?4, ?5)";
+
+pub fn inherit_round(
+    conn: impl MutationConnection,
+    params: InheritRoundParams<'_>,
+) -> Result<usize> {
+    let conn = conn.as_connection();
+    conn.execute(
+        INHERIT_ROUND_SQL,
+        params![
+            params.session,
+            params.round_seq,
+            params.tokens,
+            params.calls,
+            params.paused
+        ],
+    )
 }
 
 #[derive(Debug)]

@@ -4,24 +4,51 @@ const MESSAGE: &str = "This command already runs as a background job; remove the
 
 pub fn run() -> i32 {
     let mut input = String::new();
-    if std::io::stdin().read_to_string(&mut input).is_ok() && blocks(&input) {
-        eprintln!("{MESSAGE}");
-        2
-    } else {
-        0
+    if std::io::stdin().read_to_string(&mut input).is_err() {
+        return 0;
     }
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&input) else {
+        return 0;
+    };
+    if !background_bash(&value) {
+        return 0;
+    }
+    let database = std::env::var_os(boblm_tuning::HANDOFF_HOOK_DATABASE_ENV);
+    let session = std::env::var(boblm_tuning::SESSION_ID_ENV).ok();
+    if let (Some(database), Some(session)) = (database, session)
+        && boblm_store::Reader::open(std::path::Path::new(&database))
+            .and_then(|reader| reader.blocks_handoff_spawn(&session))
+            .unwrap_or(false)
+    {
+        eprintln!(
+            "This chat is handing off and cannot start a background job. Let any existing jobs finish, then call hand_off."
+        );
+        return 2;
+    }
+    if value["tool_input"]["command"]
+        .as_str()
+        .is_some_and(detaches)
+    {
+        eprintln!("{MESSAGE}");
+        return 2;
+    }
+    0
 }
 
-fn blocks(input: &str) -> bool {
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(input) else {
-        return false;
-    };
+fn background_bash(value: &serde_json::Value) -> bool {
     value["hook_event_name"] == "PreToolUse"
         && value["tool_name"] == "Bash"
         && value["tool_input"]["run_in_background"] == true
-        && value["tool_input"]["command"]
-            .as_str()
-            .is_some_and(detaches)
+}
+
+#[cfg(test)]
+fn blocks(input: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(input).is_ok_and(|value| {
+        background_bash(&value)
+            && value["tool_input"]["command"]
+                .as_str()
+                .is_some_and(detaches)
+    })
 }
 
 // Recognize shell words and control operators without executing or expanding input.

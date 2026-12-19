@@ -430,20 +430,104 @@ impl App {
     pub(crate) async fn handle(&self, id: &str) -> Result<SessionHandle, ApiError> {
         let registry = self.sessions.lock().await;
         registry.check_not_deleting(id)?;
-        registry.running
-            .get(id)
-            .map(RunningSession::handle)
-            .ok_or_else(|| {
-                ApiError(
-                    StatusCode::NOT_FOUND,
-                    "not_found",
-                    format!(
-                        "There is no chat with ID {} on this server. It may have been removed or the ID is wrong; reload the list to see the current chats.",
-                        boblm_protocol::client::shown(id)
-                    ),
-                )
-            })
+        if let Some(runner) = registry.running.get(id) {
+            return Ok(runner.handle());
+        }
+        drop(registry);
+        let (store, lookup) = (self.store.clone(), id.to_owned());
+        if tokio::task::spawn_blocking(move || store.reader()?.is_handoff_replacement(&lookup))
+            .await
+            .map_err(ApiError::internal)??
+        {
+            return self.ensure_handoff_runner(id).await;
+        }
+        Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            format!(
+                "There is no chat with ID {} on this server. It may have been removed or the ID is wrong; reload the list to see the current chats.",
+                boblm_protocol::client::shown(id)
+            ),
+        ))
     }
+    pub(crate) async fn delivery_target(&self, id: &str) -> Result<String, ApiError> {
+        let (store, id) = (self.store.clone(), id.to_owned());
+        Ok(
+            tokio::task::spawn_blocking(move || store.reader()?.delivery_target(&id))
+                .await
+                .map_err(ApiError::internal)??,
+        )
+    }
+
+    pub(crate) async fn ensure_handoff_runner(&self, id: &str) -> Result<SessionHandle, ApiError> {
+        let mut registry = self.sessions.lock().await;
+        registry.check_not_deleting(id)?;
+        if let Some(runner) = registry.running.get(id) {
+            return Ok(runner.handle());
+        }
+        if registry.closing {
+            return Err(boblm_runner::Error::Closed.into());
+        }
+        let (store, lookup) = (self.store.clone(), id.to_owned());
+        if !tokio::task::spawn_blocking(move || store.reader()?.is_handoff_replacement(&lookup))
+            .await
+            .map_err(ApiError::internal)??
+        {
+            return Err(ApiError(
+                StatusCode::NOT_FOUND,
+                "not_found",
+                "The handoff replacement was deleted. Reload the chat list.".into(),
+            ));
+        }
+        let runner = RunningSession::start(self.store.clone(), id, self.factory.clone()).await?;
+        let handle = runner.handle();
+        registry.running.insert(id.to_owned(), runner);
+        Ok(handle)
+    }
+
+    pub(crate) async fn delivery_handle(&self, id: &str) -> Result<SessionHandle, ApiError> {
+        let target = self.delivery_target(id).await?;
+        if target == id {
+            self.handle(&target).await
+        } else {
+            self.ensure_handoff_runner(&target).await
+        }
+    }
+
+    /// A moved receipt is a definitive refusal. Lost runner replies are still uncertain.
+    pub(crate) async fn deliver<T, F, Fut>(
+        &self,
+        id: &str,
+        mut send: F,
+    ) -> Result<(String, T, SessionHandle), ApiError>
+    where
+        F: FnMut(SessionHandle) -> Fut,
+        Fut: std::future::Future<Output = boblm_runner::Result<T>>,
+    {
+        let mut target = self.delivery_target(id).await?;
+        loop {
+            let handle = match self.handle(&target).await {
+                Ok(handle) => handle,
+                Err(error) if error.0 == StatusCode::NOT_FOUND => {
+                    let resolved = self.delivery_target(&target).await?;
+                    if resolved == target {
+                        return Err(error);
+                    }
+                    target = resolved;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            match send(handle.clone()).await {
+                Ok(value) => return Ok((target, value, handle)),
+                Err(boblm_runner::Error::Store(boblm_store::Error::ChatMoved(next))) => {
+                    target = self.delivery_target(&next).await?;
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
     /// A chat's published status with its account readings read fresh from the account row.
     pub(crate) async fn status_with_account(
         &self,
@@ -462,16 +546,18 @@ impl App {
     /// Archive a root and stop its subagent runners too. The store also cascades the
     /// database rows, so a runner that is not attached still ends archived.
     pub(crate) async fn archive_cascade(&self, id: &str, archived: bool) -> Result<(), ApiError> {
+        let (id, _, _) = self
+            .deliver(id, |handle| async move { handle.archive(archived).await })
+            .await?;
         let subagents = if archived {
             let store = self.store.clone();
-            let id = id.to_owned();
+            let id = id.clone();
             tokio::task::spawn_blocking(move || store.reader()?.subagents_of_root(&id))
                 .await
                 .map_err(ApiError::internal)??
         } else {
             Vec::new()
         };
-        self.handle(id).await?.archive(archived).await?;
         if archived {
             for subagent in subagents {
                 let handle = self
@@ -482,7 +568,11 @@ impl App {
                     .get(&subagent)
                     .map(|s| s.handle());
                 if let Some(handle) = handle {
-                    handle.archive(true).await?;
+                    match handle.archive(true).await {
+                        Ok(())
+                        | Err(boblm_runner::Error::Store(boblm_store::Error::ChatMoved(_))) => {}
+                        Err(error) => return Err(error.into()),
+                    }
                 }
             }
         }
@@ -710,6 +800,7 @@ async fn list_sessions(
         suggested_model: suggested_model.map(str::to_owned),
         projects: snapshot.projects.into_iter().map(project_info).collect(),
         sessions: infos,
+        successors: snapshot.successors,
     }))
 }
 fn project_info(project: boblm_store::Project) -> ProjectInfo {
@@ -735,7 +826,7 @@ impl From<boblm_store::Error> for ApiError {
             E::MessageConflict => conflict("message_conflict"),
             E::QuestionAnswered | E::QuestionConflict => conflict("question_conflict"),
             E::QuestionMissing => Self::invalid(error.to_string()),
-            E::ChatDeletion(message) => Self::invalid(message.clone()),
+            E::ChatDeletion(message) | E::Handoff(message) => Self::invalid(message.clone()),
             E::ReorderInvalid(message) => Self::invalid(message.clone()),
             _ => Self::internal(error),
         }
@@ -947,9 +1038,11 @@ async fn create_session(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<
 async fn send_message(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<SendMessageResponse> {
     let request: SendMessage = body(&bytes)?;
     let message_id = boblm_runner::canonical_uuid(&request.message_id)?;
-    let handle = app.handle(&request.session_id).await?;
-    handle
-        .send_with_attachments(&message_id, &request.content, &request.attachments)
+    let (id, content, attachments) = (&message_id, &request.content, &request.attachments);
+    let (_, _, handle) = app
+        .deliver(&request.session_id, |handle| async move {
+            handle.send_with_attachments(id, content, attachments).await
+        })
         .await?;
     Ok(Json(SendMessageResponse {
         message_id,
@@ -1238,7 +1331,7 @@ session_command!(stop_session, stop);
 async fn archive_session(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<CommandResponse> {
     let request: SessionRef = body(&bytes)?;
     app.archive_cascade(&request.session_id, true).await?;
-    let handle = app.handle(&request.session_id).await?;
+    let handle = app.delivery_handle(&request.session_id).await?;
     Ok(Json(CommandResponse {
         status: wire_status(handle.status().await?)?,
     }))
@@ -1252,7 +1345,8 @@ async fn session_events(
 ) -> Result<Response, ApiError> {
     let after = crate::sse::last_event_id(&headers)
         .map_err(|_| ApiError::invalid("Invalid Last-Event-ID"))?;
-    let stream = crate::sse::event_stream(app.handle(&id).await?, id, after);
+    let handle = app.handle(&id).await?;
+    let stream = crate::sse::event_stream(handle, id, after);
     Ok(axum::response::Sse::new(stream)
         .keep_alive(
             axum::response::sse::KeepAlive::new()

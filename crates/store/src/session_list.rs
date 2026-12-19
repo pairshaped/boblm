@@ -70,6 +70,7 @@ pub struct SessionListSnapshot {
     pub cursor: i64,
     pub sessions: Vec<crate::Session>,
     pub projects: Vec<crate::Project>,
+    pub successors: std::collections::BTreeMap<String, String>,
 }
 impl crate::Reader {
     pub fn session_list_snapshot(&self) -> crate::Result<SessionListSnapshot> {
@@ -77,11 +78,13 @@ impl crate::Reader {
         let cursor = sql::latest_cursor(&tx)?.pop().unwrap_or(0);
         let sessions = self.sessions()?;
         let projects = self.projects()?;
+        let successors = self.handoff_links()?;
         tx.commit()?;
         Ok(SessionListSnapshot {
             cursor,
             sessions,
             projects,
+            successors,
         })
     }
 }

@@ -226,6 +226,15 @@ pub const EVENT_CHANNEL_CAPACITY: usize = 1024;
 pub const EVENT_PAGE_LIMIT_MAX: i64 = 1024;
 /// Provider allowance duration identifying the five-hour window, in minutes.
 pub const FIVE_HOUR_USAGE_WINDOW_MINUTES: u64 = 300;
+/// The instance database path available to the Claude PreToolUse hook.
+pub const HANDOFF_HOOK_DATABASE_ENV: &str = "BOBLM_HANDOFF_DATABASE";
+/// The server gives a draining chat this instruction before forwarding its input.
+pub const HANDOFF_INSTRUCTION: &str = "Your plan is running low. BobLM is handing this chat to another provider. Stop at a safe point. Let existing background jobs finish and start no new jobs or subagents. Then call hand_off with a summary covering the owner's goal, working state, decisions, open work, and anything the replacement needs to resume.";
+/// Reminders after a consumed handoff instruction ends without a saved summary.
+pub const HANDOFF_REMINDERS: i64 = 1;
+/// How long to retain the source chat after its replacement completes its first turn.
+pub const HANDOFF_SOURCE_DELETE_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
 /// Most rendered rows kept in a chat window (contract).
 pub const HISTORY_MAX_ROWS: usize = 400;
 /// Messages fetched in one history page (contract).

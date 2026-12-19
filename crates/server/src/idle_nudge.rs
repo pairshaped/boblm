@@ -71,7 +71,9 @@ impl App {
         for nudge in due {
             let session = nudge.session.clone();
             let seq = nudge.result_seq;
-            let id = message_id(&session, seq);
+            let id = nudge
+                .message_id
+                .unwrap_or_else(|| message_id(&session, seq));
             let handle = self.handle(&session).await.ok();
             let mut allowed = false;
             if nudge.state == "pending" {
@@ -130,10 +132,13 @@ impl App {
                     store.prepare_idle_nudge(&root, seq, &uuid, allowed, now)
                 })
                 .await?;
-            if accepted && let Some(handle) = handle {
+            if accepted {
                 // The store already accepted the automated message. This identical receipt
                 // refreshes the ordinary queue without clearing a Stop or releasing a hold.
-                handle.send_automated(&id, boblm_tuning::IDLE_NUDGE_TEXT).await.map_err(|error| format!("The idle nudge could not reach its runner: {error}. Its accepted message will keep the same ID."))?;
+                let uuid = &id;
+                self.deliver(&session, |handle| async move {
+                    handle.send_automated(uuid, boblm_tuning::IDLE_NUDGE_TEXT).await
+                }).await.map_err(|error| format!("The idle nudge could not reach its runner: {error}. Its accepted message will keep the same ID."))?;
                 self.blocking("record the idle nudge's handoff", move |store| {
                     store.finish_idle_nudge(&session, seq, &id)
                 })

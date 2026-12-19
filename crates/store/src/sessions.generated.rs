@@ -312,12 +312,13 @@ pub struct LastPeerSenderParams<'a> {
     pub session: &'a str,
 }
 
-const LAST_PEER_SENDER_SQL: &str = r"SELECT CAST(json_extract(payload, '$.sender_session_id') AS TEXT) AS sender
-FROM events
-WHERE session = ?1 AND kind = 'message_appended'
+const LAST_PEER_SENDER_SQL: &str = r"SELECT CAST(COALESCE((
+ SELECT json_extract(payload, '$.sender_session_id')
+ FROM events WHERE session = CAST(?1 AS TEXT) AND kind = 'message_appended'
  AND json_type(payload, '$.sender_session_id') = 'text'
  AND CAST(json_extract(payload, '$.sender_session_id') AS TEXT) <> ?1
-ORDER BY seq DESC LIMIT 1";
+ ORDER BY seq DESC LIMIT 1
+), (SELECT reply_to FROM session_successors WHERE replacement = ?1)) AS TEXT) AS sender";
 
 pub fn last_peer_sender(
     conn: &Connection,
@@ -438,6 +439,7 @@ pub struct PrunableSubagentsParams {
 const PRUNABLE_SUBAGENTS_SQL: &str = r"SELECT s.id FROM sessions s
 WHERE (s.parent_session_id IS NOT NULL OR s.root_session_id IS NOT NULL)
  AND s.archived = 1
+ AND NOT EXISTS (SELECT 1 FROM session_successors WHERE source = s.id)
  AND COALESCE((
   SELECT MAX(e.created_at) FROM events e
   WHERE e.session = s.id AND e.kind = 'archive_changed'

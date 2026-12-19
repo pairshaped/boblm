@@ -647,6 +647,9 @@ async fn background_jobs_survive_turn_completion_and_inventory_failures() {
         .await
         .unwrap();
     until_result(&mut session).await;
+    assert!(matches!(next(&mut session).await, Event::CommandLifecycle {
+        command_uuid, state: LifecycleState::Completed
+    } if command_uuid == "background"));
     session.enable_background_reporting();
     let Event::BackgroundJobs { snapshot } = next(&mut session).await else {
         panic!("inventory")

@@ -37,6 +37,7 @@ import {
   type StoredEvent,
   type AttachmentInfo,
   type SessionListEvent,
+  type ListSessionsResponse,
   type ProjectInfo,
   type DirectoryListing,
   type ChatHistoryPage,
@@ -163,6 +164,7 @@ export type Model = {
   connectionPending: boolean;
   connectionGeneration: number;
   sessions: ReadonlyArray<SessionInfo>;
+  successors: Readonly<Record<string, string>>;
   models: ReadonlyArray<ModelOption>;
   /**
    * The model the server suggests for a new chat, from the plan rotation (ADR 0023). Set by
@@ -541,6 +543,7 @@ export function initial(
     reorderState: null,
     orderGeneration: 0,
     sessions: cachedList?.sessions ?? [],
+    successors: {},
     models: cachedList?.models ?? [],
     suggestedModel: null,
     projects: cachedList?.projects ?? [],
@@ -689,6 +692,13 @@ export function shortcutTarget(key: {
   const match = /^Digit([1-9])$/.exec(key.code);
   return match ? Number(match[1]) : null;
 }
+function successor(model: Model, id: string): string {
+  let target = id;
+  while (Object.hasOwn(model.successors, target))
+    target = model.successors[target]!;
+  return target;
+}
+
 function status(model: Model, id: string, value: SessionStatus): Model {
   return {
     ...model,
@@ -889,6 +899,8 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
         [],
       ];
     case "select": {
+      const target = successor(model, msg.id);
+      if (target !== msg.id) return step(model, { ...msg, id: target });
       const effects: Effect[] = [
         {
           type: "composer",
@@ -2779,16 +2791,11 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
         : model;
       const effects: Effect[] = [];
       if (msg.name === "listSessions") {
-        const list = msg.outcome.reply as {
-          cursor?: number;
-          sessions: ReadonlyArray<SessionInfo>;
-          models: ReadonlyArray<ModelOption>;
-          suggestedModel?: string;
-          projects: ReadonlyArray<ProjectInfo>;
-        };
+        const list = msg.outcome.reply as ListSessionsResponse;
         next = {
           ...next,
           ...list,
+          successors: list.successors ?? {},
           // A reply with no suggestion clears the last one; it must not outlive its reading.
           suggestedModel: list.suggestedModel ?? null,
           listCursor: list.cursor ?? 0,
@@ -2807,6 +2814,14 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
             models: next.models,
           },
         });
+        if (next.active && successor(next, next.active) !== next.active) {
+          const target = successor(next, next.active);
+          if (next.sessions.some((chat) => chat.sessionId === target)) {
+            const [selected, more] = step(next, { type: "select", id: target });
+            next = selected;
+            effects.push(...more);
+          }
+        }
         // A chat reopened from the remembered list may have been deleted since.
         if (
           next.active &&
@@ -2821,7 +2836,7 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
         }
         if (next.restoreChat !== null) {
           // Reopen where the owner was, once, and only if they have not already picked a chat.
-          const wanted = next.restoreChat;
+          const wanted = successor(next, next.restoreChat);
           next = { ...next, restoreChat: null };
           if (
             !next.active &&
@@ -3059,6 +3074,16 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
       const e = msg.event;
       if (e.seq <= model.listCursor) return [model, []];
       let next = { ...model, listCursor: e.seq };
+      if (e.kind === "created" && e.payload.handoff_source_id) {
+        const source = e.payload.handoff_source_id;
+        const target = e.sessionId;
+        next = { ...next, successors: { ...next.successors, [source]: target } };
+        if (next.active === source) {
+          const [selected, effects] = step(next, { type: "select", id: target });
+          return [selected, [...effects, listRequest(selected)]];
+        }
+        return [next, [listRequest(next)]];
+      }
       if (e.kind === "questions_changed")
         return step(next, { type: "reloadQuestions" });
       if (e.kind === "idle_nudge_changed") {

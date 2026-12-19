@@ -68,6 +68,7 @@ pub(crate) fn append(
     )?;
     if kind == "agent_event" {
         crate::account_usage::observe(tx, session, &payload, created_at)?;
+        crate::cross_handoff::observe(tx, session, &payload, created_at)?;
     }
     if kind == "questions_changed" {
         crate::session_list::append(tx, session, kind, &serde_json::json!({}), created_at)?;

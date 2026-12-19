@@ -43,12 +43,13 @@ SELECT parent_session_id, root_session_id FROM sessions WHERE id = @id;
 SELECT parent_session_id FROM sessions WHERE id = @id;
 
 -- func: last_peer_sender
-SELECT CAST(json_extract(payload, '$.sender_session_id') AS TEXT) AS sender
-FROM events
-WHERE session = @session AND kind = 'message_appended'
+SELECT CAST(COALESCE((
+ SELECT json_extract(payload, '$.sender_session_id')
+ FROM events WHERE session = CAST(@session AS TEXT) AND kind = 'message_appended'
  AND json_type(payload, '$.sender_session_id') = 'text'
  AND CAST(json_extract(payload, '$.sender_session_id') AS TEXT) <> @session
-ORDER BY seq DESC LIMIT 1;
+ ORDER BY seq DESC LIMIT 1
+), (SELECT reply_to FROM session_successors WHERE replacement = @session)) AS TEXT) AS sender;
 
 -- func: subagents
 SELECT id FROM sessions WHERE root_session_id = @root_session_id OR parent_session_id = @root_session_id ORDER BY created_at, id;
@@ -94,6 +95,7 @@ ORDER BY last_activity, s.id;
 SELECT s.id FROM sessions s
 WHERE (s.parent_session_id IS NOT NULL OR s.root_session_id IS NOT NULL)
  AND s.archived = 1
+ AND NOT EXISTS (SELECT 1 FROM session_successors WHERE source = s.id)
  AND COALESCE((
   SELECT MAX(e.created_at) FROM events e
   WHERE e.session = s.id AND e.kind = 'archive_changed'

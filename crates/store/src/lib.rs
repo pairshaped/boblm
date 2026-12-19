@@ -4,6 +4,8 @@ mod api_headroom;
 mod attachments;
 mod claude_accounts;
 pub use claude_accounts::ClaudeHandoff;
+mod cross_handoff;
+pub use cross_handoff::{HandoffDestination, HandoffFlow};
 mod deletions;
 pub use deletions::AgentDeletionReceipt;
 mod events;
@@ -36,6 +38,10 @@ use std::{
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("{0}")]
+    Handoff(String),
+    #[error("This chat handed off to {0}. Send the message to its replacement.")]
+    ChatMoved(String),
     #[error("{0}")]
     ChatDeletion(String),
     #[error("{0}")]
@@ -172,14 +178,19 @@ impl Store {
     }
 
     pub fn reader(&self) -> Result<Reader> {
-        let conn = Connection::open_with_flags(&self.path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        conn.busy_timeout(boblm_tuning::SQLITE_BUSY_TIMEOUT)?;
-        Ok(Reader { conn })
+        Reader::open(&self.path)
     }
 }
 
 pub struct Reader {
     conn: Connection,
+}
+impl Reader {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        conn.busy_timeout(boblm_tuning::SQLITE_BUSY_TIMEOUT)?;
+        Ok(Self { conn })
+    }
 }
 
 pub use attachments::{Attachment, NewAttachment};

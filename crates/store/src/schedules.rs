@@ -83,6 +83,12 @@ impl Store {
     ) -> Result<(Schedule, bool)> {
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
         let tx = conn.transaction()?;
+        let target = crate::cross_handoff::delivery_target(&tx, new.session)?;
+        let new = NewSchedule {
+            session: &target,
+            ..new
+        };
+
         if let Some(existing) = sql::lookup(&tx, sql::LookupParams { id: new.id })?.pop() {
             let existing = Schedule::from(existing);
             if existing.session != new.session || existing.arguments != new.arguments {

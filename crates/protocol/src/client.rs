@@ -833,6 +833,8 @@ pub struct DeliveryChangedEvent {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SessionCreatedEvent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff_source_id: Option<String>,
     pub id: String,
     pub working_directory: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -890,6 +892,11 @@ pub struct SecretResolvedEvent {
 pub struct DriverErrorEvent {
     pub message: String,
 }
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct HandedOffEvent {
+    pub replacement_session_id: String,
+}
 macro_rules! events {
     ($($kind:ident($payload:ty)),+ $(,)?) => {
         #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -902,6 +909,7 @@ events! {
     SessionRenamed(SessionRenamedEvent), SessionCreated(SessionCreatedEvent), MessageAppended(MessageAppendedEvent), DeliveryChanged(DeliveryChangedEvent),
     AgentSessionChanged(AgentSessionChangedEvent), ArchiveChanged(ArchiveChangedEvent), ModelEffortChanged(ModelEffortChangedEvent),
     DeliveryRejected(DeliveryRejectedEvent), AgentEvent(serde_json::Value), DriverError(DriverErrorEvent), ModelError(DriverErrorEvent),
+    HandedOff(HandedOffEvent), HandoffError(DriverErrorEvent),
     StateSummary(Box<SessionStatus>), SessionStopping(Empty), SessionStopped(Empty), DeliveryTimeout(Empty), StopTimeout(Empty),
     QuestionsChanged(serde_json::Value), SecretRequested(SecretRequestedEvent), SecretResolved(SecretResolvedEvent)
 }
@@ -927,6 +935,9 @@ pub struct ListSessionsResponse {
     pub suggested_model: Option<String>,
     pub projects: Vec<ProjectInfo>,
     pub sessions: Vec<SessionInfo>,
+    /// The redirect directory includes previously deleted handoff sources.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub successors: std::collections::BTreeMap<String, String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]

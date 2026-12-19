@@ -129,7 +129,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 runtime_dir,
                 uploads_dir,
             )
-            .with_codex_kill_trace_dir(config.codex_kill_trace_dir.clone()),
+            .with_codex_kill_trace_dir(config.codex_kill_trace_dir.clone())
+            .with_handoff_database(store.path().to_owned()),
         )
     } else {
         Arc::new(PersistentFactory::new(path.clone())?)

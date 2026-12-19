@@ -134,6 +134,11 @@ struct CancelArgs {
 }
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct HandoffArgs {
+    summary: String,
+}
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct CompactArgs {
     /// Optional instructions passed unchanged after /compact.
     instructions: Option<String>,
@@ -535,6 +540,24 @@ async fn spawn_role(
 #[tool_router]
 impl Peers {
     #[tool(
+        description = "Complete BobLM's requested cross-provider handoff. Call only when BobLM asks and every background job has finished. Summarize the owner's goal, decisions, current state and how to continue."
+    )]
+    async fn hand_off(
+        &self,
+        Parameters(args): Parameters<HandoffArgs>,
+        context: RequestContext<RoleServer>,
+    ) -> CallToolResult {
+        result(
+            async {
+                let caller = caller(&context)?;
+                let id = self.app.complete_handoff(&caller, args.summary).await?;
+                Ok(serde_json::json!({ "sessionId": id }))
+            }
+            .await,
+        )
+    }
+
+    #[tool(
         description = "Read allowance usage for provider accounts. Returns five-hour and weekly readings with their reset and observation times, whether each allowance has expired, how much of each window has elapsed, credit balances, and which account the calling chat runs on. An optional provider filter narrows the rows. Reading never starts an agent."
     )]
     async fn account_usage(
@@ -688,9 +711,11 @@ impl Peers {
             let message_id=boblm_runner::canonical_uuid(&request.message_id).map_err(|e|e.to_string())?;
             let content=crate::role_spawn::with_reply_trailer(&format!("Message from boblm session {caller}:\n\n{}",request.content), crate::role_spawn::ReplyTrailer::Peer);
             self.reopen_own_subagent(&caller, &session.id, &message_id).await?;
-            let handle=self.app.handle(&session.id).await.map_err(|_|"That session exists but is not running in this server right now (the server may be starting or shutting down). Call list_peers to see which sessions are available, then try again.")?;
-            let inserted=handle.send_from_peer(&message_id,&content,&caller).await.map_err(|e|e.to_string())?;
-            Ok(serde_json::json!({"sessionId":session.id,"messageId":message_id,"accepted":true,"alreadyAccepted":!inserted}))
+            let (message, content, sender) = (&message_id, &content, &caller);
+            let (target, inserted, _) = self.app.deliver(&session.id, |handle| async move {
+                handle.send_from_peer(message, content, sender).await
+            }).await.map_err(|error| error.to_string())?;
+            Ok(serde_json::json!({"sessionId":target,"messageId":message_id,"accepted":true,"alreadyAccepted":!inserted}))
         }.await)
     }
     #[tool(
@@ -1028,6 +1053,20 @@ impl Peers {
         result(
             async {
                 let caller = caller(&context)?;
+            let source = caller.clone();
+            if self.app.blocking("check whether this chat is handing off", move |store| {
+                store.reader()?.blocks_handoff_spawn(&source)
+            }).await? {
+                return Err("This chat is handing off and cannot start another chat. Start new work from its replacement.".into());
+            }
+
+            let source = caller.clone();
+            if self.app.blocking("check whether this chat is handing off", move |store| {
+                store.reader()?.blocks_handoff_spawn(&source)
+            }).await? {
+                return Err("This chat is handing off and cannot start another chat. Start new work from its replacement.".into());
+            }
+
                 self.app
                     .schedule_prompt(&caller, args, crate::schedule::now_ms())
                     .await
@@ -1259,6 +1298,7 @@ impl Peers {
         let message = message_id.to_owned();
         let (session, known) = tokio::task::spawn_blocking(move || {
             let reader = store.reader()?;
+            let id = reader.delivery_target(&id)?;
             Ok::<_, boblm_store::Error>((
                 reader
                     .sessions()?
@@ -1280,13 +1320,18 @@ impl Peers {
         if known || !session.archived {
             return Ok(());
         }
-        if session.parent_session_id.as_deref() != Some(caller) {
+        let caller = self
+            .app
+            .delivery_target(caller)
+            .await
+            .map_err(|error| error.to_string())?;
+        if session.parent_session_id.as_deref() != Some(caller.as_str()) {
             return Err(format!(
                 "{} is archived. Only its parent can reopen a subagent by sending it a message; reopen other chats from the browser first.",
                 boblm_protocol::client::shown(target)
             ));
         }
-        let handle = self.app.handle(target).await.map_err(|_| {
+        let handle = self.app.handle(&session.id).await.map_err(|_| {
             "That subagent exists but is not running in this server right now, so it cannot be reopened. Try again in a moment."
         })?;
         handle.archive(false).await.map_err(|error| {
@@ -1303,29 +1348,28 @@ impl Peers {
         if prefix.is_empty() || prefix.len() > 128 {
             return Err("sessionIdPrefix must be 1 to 128 characters: a full session ID or the start of one. Call list_peers to see them.".into());
         }
-        let store = self.app.store.clone();
-        let sessions = tokio::task::spawn_blocking(move || store.reader()?.sessions())
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
-        if let Some(session) = sessions.iter().find(|s| s.id == prefix) {
-            return Ok(session.clone());
-        }
-        let matches = sessions
-            .into_iter()
-            .filter(|s| s.id.starts_with(&prefix))
-            .collect::<Vec<_>>();
-        match matches.as_slice() {
-            [session] => Ok(session.clone()),
-            [] => Err(format!(
-                "No session's ID starts with {prefix:?}. Call list_peers to see the sessions that exist."
-            )),
-            _ => Err(format!(
-                "{} sessions start with {prefix:?}. Use more of the ID, or the full ID.",
-                matches.len()
-            )),
-        }
+        self.app.blocking("resolve the peer chat", move |store| {
+            let reader = store.reader()?;
+            let sessions = reader.sessions()?;
+            let mut ids = reader.handoff_source_ids(&prefix)?;
+            ids.extend(sessions.iter().filter(|chat| chat.id.starts_with(&prefix)).map(|chat| chat.id.clone()));
+            let mut matches = ids.into_iter().filter(|id| id.starts_with(&prefix))
+                .map(|id| reader.delivery_target(&id)).collect::<boblm_store::Result<Vec<_>>>()?;
+            let exact = reader.delivery_target(&prefix)?;
+            if let Some(session) = sessions.iter().find(|chat| chat.id == exact) {
+                return Ok(Ok(session.clone()));
+            }
+            matches.sort();
+            matches.dedup();
+            Ok(match matches.as_slice() {
+                [id] => sessions.into_iter().find(|chat| &chat.id == id)
+                    .ok_or_else(|| format!("The chat {prefix:?} has been deleted. Call list_peers for current IDs.")),
+                [] => Err(format!("No session's ID starts with {prefix:?}. Call list_peers to see the sessions that exist.")),
+                _ => Err(format!("More than one session starts with {prefix:?}. Use more of the ID or the full ID.")),
+            })
+        }).await?
     }
+
     async fn reply_to(
         &self,
         caller: &str,
@@ -1333,6 +1377,12 @@ impl Peers {
         args: ReplyArgs,
     ) -> Result<serde_json::Value, String> {
         use boblm_protocol::client::CommandBody;
+        let target = self
+            .app
+            .delivery_target(target)
+            .await
+            .map_err(|error| error.to_string())?;
+        let target = target.as_str();
         if caller == target {
             return Err("There is no other chat to reply to: the target resolved to this chat itself. Use ping_peer with an explicit session ID instead.".into());
         }
@@ -1354,13 +1404,14 @@ impl Peers {
             ),
             crate::role_spawn::ReplyTrailer::Peer,
         );
-        let handle = self.app.handle(target).await.map_err(|_| {
-            "The target session exists but is not running in this server right now (the server may be starting or shutting down). Call list_peers to see which sessions are available, then try again."
-        })?;
-        let inserted = handle
-            .send_from_peer(&message_id, &content, caller)
+        let (message, content) = (&message_id, &content);
+        let (target, inserted, _) = self
+            .app
+            .deliver(target, |handle| async move {
+                handle.send_from_peer(message, content, caller).await
+            })
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| error.to_string())?;
         Ok(serde_json::json!({
             "sessionId": target,
             "messageId": message_id,
@@ -1454,6 +1505,7 @@ pub struct AgentFactory {
     runtime_dir: std::path::PathBuf,
     uploads_dir: std::path::PathBuf,
     codex_kill_trace_dir: Option<std::path::PathBuf>,
+    handoff_database: Option<std::path::PathBuf>,
 }
 impl AgentFactory {
     /// `runtime_dir` is private to this server. Agent MCP configs written by an
@@ -1477,7 +1529,12 @@ impl AgentFactory {
             runtime_dir,
             uploads_dir,
             codex_kill_trace_dir: None,
+            handoff_database: None,
         }
+    }
+    pub fn with_handoff_database(mut self, database: std::path::PathBuf) -> Self {
+        self.handoff_database = Some(database);
+        self
     }
     /// Launch new Codex app-servers under strace, logging kill signals there (ADR 0050).
     pub fn with_codex_kill_trace_dir(mut self, directory: Option<std::path::PathBuf>) -> Self {
@@ -1487,6 +1544,26 @@ impl AgentFactory {
 }
 #[async_trait::async_trait]
 impl boblm_runner::DriverFactory for AgentFactory {
+    async fn cross_handoff_destination(
+        &self,
+        store: &boblm_store::Store,
+        session: &boblm_store::Session,
+        active: bool,
+    ) -> std::io::Result<Option<boblm_store::HandoffDestination>> {
+        let (store, session) = (store.clone(), session.clone());
+        tokio::task::spawn_blocking(move || {
+            crate::cross_handoff::destination(
+                &store,
+                &session,
+                boblm_tuning::CLAUDE_PLAN_ACCOUNTS,
+                unix_ms() / 1000,
+                active,
+            )
+        })
+        .await
+        .map_err(std::io::Error::other)?
+        .map_err(std::io::Error::other)
+    }
     async fn claude_handoff_target(
         &self,
         store: &boblm_store::Store,
@@ -1627,6 +1704,9 @@ impl boblm_runner::DriverFactory for AgentFactory {
         // Attachments live outside the working directory; name them for the agent.
         let mut command = tokio::process::Command::new(boblm_tuning::CLAUDE_BINARY);
         command.env(boblm_tuning::SESSION_ID_ENV, &session.id);
+        if let Some(database) = &self.handoff_database {
+            command.env(boblm_tuning::HANDOFF_HOOK_DATABASE_ENV, database);
+        }
         let api_key = match session
             .account_key
             .as_deref()

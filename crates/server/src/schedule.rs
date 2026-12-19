@@ -448,7 +448,13 @@ impl App {
     }
 
     async fn chat_is_busy(&self, session: &str) -> Option<bool> {
-        let status = self.handle(session).await.ok()?.status().await.ok()?;
+        let status = self
+            .delivery_handle(session)
+            .await
+            .ok()?
+            .status()
+            .await
+            .ok()?;
         // A held queue with nothing queued is just a fresh start, not a busy chat; a chat the
         // owner stopped is left alone.
         Some(
@@ -494,7 +500,7 @@ impl App {
             return Ok(false); // cancelled or settled since the list was read
         }
         let overdue = now - occurrence;
-        let Ok(handle) = self.handle(&schedule.session).await else {
+        let Ok(handle) = self.delivery_handle(&schedule.session).await else {
             return Ok(false); // the chat is not running in this server; try again next tick
         };
         let outcome = match schedule.interval_ms {
@@ -534,7 +540,13 @@ impl App {
                 };
                 let id = message_id(&schedule.id, occurrence);
                 let text = prompt_text(&schedule, reopened);
-                if let Err(error) = handle.send_automated(&id, &text).await {
+                let (id, text) = (&id, &text);
+                if let Err(error) = self
+                    .deliver(&schedule.session, |handle| async move {
+                        handle.send_automated(id, text).await
+                    })
+                    .await
+                {
                     eprintln!(
                         "server: could not send scheduled prompt {}: {error}",
                         schedule.id
@@ -565,6 +577,11 @@ impl App {
                 let Some(app) = app.upgrade() else { break };
                 if let Err(error) = app.run_due_schedules(now_ms()).await {
                     eprintln!("server: scheduler: {error}");
+                }
+                if let Err(error) = app.settle_handoffs(now_ms()).await {
+                    eprintln!(
+                        "BobLM could not settle cross-provider handoffs: {error}. It will try again on the next scheduler tick."
+                    );
                 }
                 app.sweep_secrets(now_ms()).await;
                 app.deliver_question_answers().await;

@@ -279,7 +279,8 @@ pub async fn serve(path: &Path, session: &str) -> Result<(), Box<dyn std::error:
             runtime_dir,
             crate::uploads::uploads_dir(store.path()),
         )
-        .with_codex_kill_trace_dir(settings.codex_kill_trace_dir),
+        .with_codex_kill_trace_dir(settings.codex_kill_trace_dir)
+        .with_handoff_database(store.path().to_owned()),
     );
     let mut runner = RunningSession::start(store.clone(), session, factory).await?;
     let wake = if session_info.agent == "codex" {

@@ -61,6 +61,14 @@ pub trait DriverFactory: Send + Sync {
     ) -> crate::Result<Option<crate::RunningSession>> {
         Ok(None)
     }
+    async fn cross_handoff_destination(
+        &self,
+        _store: &boblm_store::Store,
+        _session: &Session,
+        _active: bool,
+    ) -> io::Result<Option<boblm_store::HandoffDestination>> {
+        Ok(None)
+    }
     async fn claude_handoff_target(
         &self,
         _store: &boblm_store::Store,

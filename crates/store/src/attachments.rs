@@ -69,9 +69,14 @@ impl Store {
     pub fn create_attachment(&self, new: NewAttachment<'_>) -> Result<(Attachment, bool)> {
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
         let tx = conn.transaction()?;
+        let target = crate::cross_handoff::delivery_target(&tx, new.session)?;
+        let new = NewAttachment {
+            session: &target,
+            ..new
+        };
         if let Some(existing) = sql::lookup(&tx, sql::LookupParams { id: new.id })?.pop() {
             let existing = Attachment::from(existing);
-            if existing.session != new.session
+            if crate::cross_handoff::delivery_target(&tx, &existing.session)? != new.session
                 || existing.name != new.name
                 || existing.content_type != new.content_type
                 || existing.size != new.size

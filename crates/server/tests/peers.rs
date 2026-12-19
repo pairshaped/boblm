@@ -616,6 +616,141 @@ impl DriverFactory for SpawnFactory {
         }))
     }
 }
+
+fn test_handoff_destination() -> boblm_store::HandoffDestination {
+    boblm_store::HandoffDestination {
+        source_reset: i64::MAX,
+        agent: "codex".into(),
+        model: boblm_tuning::MODEL_GPT_6_3_ASTRA.into(),
+        effort: Some("high".into()),
+        account_key: boblm_tuning::CODEX_ACCOUNT_KEY_PLAN.into(),
+    }
+}
+
+struct HandoffFactory(SpawnFactory);
+
+#[async_trait]
+impl DriverFactory for HandoffFactory {
+    async fn spawn(&self, session: &Session) -> io::Result<Box<dyn Driver>> {
+        self.0.spawn(session).await
+    }
+
+    async fn cross_handoff_destination(
+        &self,
+        _: &Store,
+        session: &Session,
+        _: bool,
+    ) -> io::Result<Option<boblm_store::HandoffDestination>> {
+        Ok((session.id == "source").then(test_handoff_destination))
+    }
+}
+
+#[tokio::test]
+async fn cross_provider_handoff_mcp_refuses_spawns_and_forwards_peer_and_owner_input() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path().join("handoff.sqlite")).unwrap();
+    store.create_session("source", "/", 1).unwrap();
+    store.create_session("peer", "/", 2).unwrap();
+    let (inputs, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let token = "peer-test-owner-token-only";
+    let app = App::open(
+        store.clone(),
+        Arc::new(HandoffFactory(SpawnFactory { inputs })),
+        token.into(),
+    )
+    .await
+    .unwrap();
+    let router = app.router(Some(temp.path().into()));
+    let first = uuid::Uuid::new_v4().to_string();
+    app.handle_for_tests("source")
+        .await
+        .send(&first, "Held input")
+        .await
+        .unwrap();
+    let instruction = tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(instruction.content.contains("call hand_off"));
+    for (name, args) in [
+        (
+            "spawn_peer",
+            serde_json::json!({
+                "requestId": uuid::Uuid::new_v4().to_string(), "title": "A peer", "message": "work",
+                "model": "opus", "effort": "high",
+            }),
+        ),
+        (
+            "spawn_subagent",
+            serde_json::json!({
+                "requestId": uuid::Uuid::new_v4().to_string(), "title": "A child", "message": "work",
+                "role": "implementer", "difficulty": "simple",
+            }),
+        ),
+    ] {
+        let result = call(&router, token, "source", name, args).await;
+        assert_eq!(result["result"]["isError"], true);
+        assert!(
+            result["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("This chat is handing off")
+        );
+    }
+    let summary = serde_json::json!({"summary":"MCP handoff summary."});
+    let unrequested = call(&router, token, "peer", "hand_off", summary.clone()).await;
+    assert_eq!(unrequested["result"]["isError"], true);
+    let handoff = call(&router, token, "source", "hand_off", summary.clone()).await;
+    assert_eq!(handoff["result"]["isError"], false, "{handoff}");
+    let duplicate = call(&router, token, "source", "hand_off", summary).await;
+    assert_eq!(duplicate["result"], handoff["result"]);
+    let id = store.reader().unwrap().delivery_target("source").unwrap();
+    let ping = uuid::Uuid::new_v4().to_string();
+    let reply = call(
+        &router,
+        token,
+        "peer",
+        "ping_peer",
+        serde_json::json!({
+            "sessionIdPrefix": "source", "messageId": ping, "message": "Follow the replacement",
+        }),
+    )
+    .await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let owner = uuid::Uuid::new_v4().to_string();
+    let response = router
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/commands/sendMessage")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "sessionId":"source", "messageId":owner, "content":"Owner at the old ID",
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    for uuid in [first, ping, owner] {
+        assert_eq!(
+            store
+                .reader()
+                .unwrap()
+                .message(&uuid)
+                .unwrap()
+                .unwrap()
+                .session,
+            id
+        );
+    }
+    app.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn ping_is_idempotent_steers_active_peers_and_archive_preserves_inspectable_history() {
     use boblm_protocol::{Event, LifecycleState, Priority};

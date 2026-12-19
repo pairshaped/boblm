@@ -25,13 +25,16 @@ where it is and behaves as today.
 
 When a same-provider destination exists (two Claude plans enabled), the chat does not hand off
 across providers. It keeps running on its plan and moves by transcript copy at 100% (ADR 0047).
-The summary handoff applies only when no same-provider destination has room.
+The summary handoff applies only when no same-provider destination has room under ADR 0047.
+Codex's routing toggle and five-hour window check also apply. BobLM checks the selected plan
+again when the agent calls `hand_off`.
 
 ## Trigger
 
-The server's existing usage poll watches each plan account's weekly reading. When a plan has
+The server's existing usage poll stores each plan account's weekly reading. When a plan has
 `CLAUDE_ACCOUNT_CUTOFF_PERCENT` or less left and its reset is still ahead, the plan is
-draining. The check runs inside the server; there is no separate daemon.
+draining. The session runner checks those readings on allowance updates and on its existing
+account timer. It also checks after accepting inbound input, before dispatching it.
 
 - A busy chat on a draining plan hands off when the plan starts draining. Busy means an
   active turn, compaction, dispatch, queued or uncertain input, or a non-empty background job
@@ -58,33 +61,46 @@ runner restart or duplicate trigger cannot create a second replacement.
 2. While `requested`, BobLM's spawn tools (`spawn_subagent`, `spawn_peer`) refuse that chat with
    a sentence saying it is handing off. On Claude, the existing PreToolUse hook refuses new
    background Bash commands. On Codex, the restriction is instruction-only.
-3. Inbound messages that arrive while `requested` are held, not delivered to the source.
+3. Inbound messages that arrive while `requested` are held. Their queue expiry pauses
+   until the handoff finishes or BobLM releases the hold.
 4. `hand_off(summary)` is a BobLM MCP tool available to Claude and Codex chats. It refuses
    unless the chat is `requested` and its background job inventory is empty. On success, one
    store transaction:
    - creates the replacement on the destination plan with the same project, working directory,
      name, role, difficulty and parent;
    - records `source -> replacement` in a successor table;
-   - repoints stored links: children's `parent_session_id` and `root_session_id`, pending
-     subagent reports and rounds, schedules, open questions, and idle nudge state;
+   - repoints children's `parent_session_id` and `root_session_id`, report destinations,
+     schedules, open questions and pending answer deliveries. It carries the current subagent
+     round, last peer sender, idle nudge preference and accepted nudge messages. Pending nudge
+     opportunities stay with the source result because the handoff starts a new turn.
    - moves held, queued and unacknowledged inbound messages to the replacement's queue behind
      the handoff message, in their original order;
    - marks the source `handed_off`.
 
-   Then the server ends the source's turn and stops its child.
+   The source runner drains available lifecycle events before committing the cutover and stops
+   its child after commit. A message with a persisted consumption acknowledgment stays in the
+   source history even if the runner stopped before updating its delivery row. A send racing the
+   cutover either enters the transaction's transfer or gets an explicit moved receipt and is
+   resent to the successor with its original UUID.
 5. The replacement's first message is the handoff: the agent's summary, followed by
    server-written facts the agent might get wrong: the source's ID and title, open subagents
    and their IDs, and the path to the source's transcript file so the replacement can search it
-   for detail the summary missed.
+   for detail the summary missed, when the provider has written the transcript file. This turn
+   asks the agent to confirm receipt. Waiting input follows it. If no input transferred, BobLM
+   queues a continuation for any unfinished work from the summary.
 6. When the replacement's first turn completes (a lifecycle `completed` acknowledgment), the
    server archives the source. Seven days later (`HANDOFF_SOURCE_DELETE_AFTER`) it deletes the
-   source. Deleting the source never cascades to chats whose links now point at the
-   replacement.
+   source. Codex emits the acknowledgment once its turn succeeds and the provider has named
+   the message UUID in a consumed input event. A runner restart can resend the server's
+   instruction or summary receipt while its control turn is unfinished. Ordinary input still
+   follows the delivery acknowledgment rules. Deleting the source never cascades to chats whose
+   links now point at the replacement.
 
 An agent that ends its turn in `requested` without calling `hand_off` gets one reminder. If
 the next turn also ends without it, the handoff is abandoned. The chat stays on its plan, held
-messages are released to it in order, and the owner sees a plain error saying the handoff did
-not happen and why.
+messages are released to it in order, and the owner sees the reason in the chat. A failed
+instruction delivery also releases waiting input and records the failure. BobLM makes no new
+request for that chat in the same weekly window.
 
 ## Forwarding
 
@@ -96,7 +112,11 @@ outlives the source's deletion. Because resolution happens at delivery, the orde
 simultaneous handoffs doesn't matter: a child and its parent can hand off at the same moment and
 the child's result still reaches the parent's replacement.
 
-The web UI redirects an open view of the source to its replacement.
+The web UI redirects an open view of the source when the replacement's creation event arrives.
+The chat-list snapshot carries the same redirect directory for browsers that reconnect later.
+
+Migration 059 adds the request, successor and inherited-round tables plus the chat difficulty
+column. Existing runners keep their loaded behavior until safely replaced under ADR 0040.
 
 ## Caps
 

@@ -78,3 +78,21 @@ pub fn open_provider_members(conn: &Connection) -> Result<Vec<OpenProviderMember
     })?;
     rows.collect()
 }
+
+#[derive(Debug)]
+pub struct SaveDifficultyParams<'a> {
+    pub arguments: Option<&'a str>,
+    pub id: &'a str,
+}
+
+const SAVE_DIFFICULTY_SQL: &str = r"UPDATE sessions SET difficulty = CASE WHEN json_valid(?1)
+ THEN json_extract(?1, '$.difficulty') END
+WHERE id = ?2 AND role = 'implementer'";
+
+pub fn save_difficulty(
+    conn: impl MutationConnection,
+    params: SaveDifficultyParams<'_>,
+) -> Result<usize> {
+    let conn = conn.as_connection();
+    conn.execute(SAVE_DIFFICULTY_SQL, params![params.arguments, params.id])
+}
