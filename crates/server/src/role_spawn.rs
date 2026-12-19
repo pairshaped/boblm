@@ -227,10 +227,11 @@ fn resolve_route_with(
     } else {
         plan
     };
-    // When open-chat caps leave no candidate, keep the uncapped pick's reading, so the plan still
-    // sorts by its real reset and the resolver refuses it with the cap reason, not as an
-    // unknown reading.
-    let reading = plan.or_else(|| boblm_tuning::claude_accounts::choose(&accounts, now_ms / 1000));
+    // When open-chat caps or the allowance cutoff leave no candidate, keep the reading of the
+    // account the owner rule would pick, so the plan still sorts by its real reset and the
+    // resolver refuses it with the cap or allowance reason, not as an unknown reading.
+    let reading =
+        plan.or_else(|| boblm_tuning::claude_accounts::choose_for_owner(&accounts, now_ms / 1000));
     readings.push(AccountReading {
         account: AccountKind::ClaudePlan,
         weekly_used_percent: reading

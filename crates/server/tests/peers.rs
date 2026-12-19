@@ -3578,6 +3578,48 @@ fn the_suggested_chat_model_follows_the_plan_rotation_and_ignores_chat_caps() {
     );
 }
 
+#[test]
+fn a_claude_plan_at_the_cutoff_is_refused_with_its_real_reset_not_an_unknown_reading() {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let temp = tempfile::tempdir().unwrap();
+    // Claude resets first but has only the cutoff left, so Codex takes the spawn.
+    let store = rotation_store(temp.path(), now, (4, 2), (1.0, 98.0));
+    let route = boblm_server::role_spawn::resolve_route(
+        &store,
+        boblm_tuning::Role::Implementer,
+        boblm_tuning::Difficulty::Simple,
+        boblm_server::role_spawn::EnabledAccounts {
+            plan: &[boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A],
+            api: &[],
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        route.step,
+        boblm_tuning::StepId::ImplementerCodexPlan,
+        "{}",
+        route.reason
+    );
+    assert!(
+        route.reason.contains("no available plan allowance"),
+        "{}",
+        route.reason
+    );
+    assert!(
+        route.reason.contains("Claude plan resets in"),
+        "{}",
+        route.reason
+    );
+    assert!(
+        !route.reason.contains("unknown or expired"),
+        "{}",
+        route.reason
+    );
+}
+
 #[tokio::test]
 async fn list_sessions_carries_the_suggested_model_and_omits_it_when_there_is_none() {
     let now = std::time::SystemTime::now()
