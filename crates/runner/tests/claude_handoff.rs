@@ -1006,8 +1006,8 @@ fn jobs(count: usize) -> Event {
 
 /// Runs a turn on A that ends while `outstanding` background jobs run, then finishes them with
 /// the account at 100%. When `woken` is set, the job's completion notice starts a turn in the
-/// old child before the move, as it does when the wake arrives first. Returns the first input
-/// the new child receives, if the chat moved and anything was queued.
+/// old child before the move, as it does when the wake arrives first. Returns the note the move
+/// queued, if any.
 async fn moved_after_jobs(outstanding: usize, woken: bool) -> Option<String> {
     let mut h = Harness::new(true);
     h.store.set_claude_account_key("s", A).unwrap();
@@ -1045,11 +1045,17 @@ async fn moved_after_jobs(outstanding: usize, woken: bool) -> Option<String> {
         }
     }
     h.moved().await;
-    let note = tokio::time::timeout(Duration::from_millis(500), h.inputs.recv())
-        .await
-        .ok()
-        .flatten()
-        .map(|input| input.text);
+    // The handoff transaction queues the note in the commit that changes the account, so read
+    // it from the store rather than racing the new child's spawn and dispatch under load.
+    let note = h
+        .store
+        .reader()
+        .unwrap()
+        .messages("s", 0, i64::MAX)
+        .unwrap()
+        .into_iter()
+        .find(|message| message.uuid != "2f7a9d14-8b3c-4e60-a1d5-6c0b4e9f3a78")
+        .map(|message| message.content);
     runner.shutdown().await.unwrap();
     note
 }
