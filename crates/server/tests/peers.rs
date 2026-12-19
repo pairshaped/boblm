@@ -627,6 +627,99 @@ fn test_handoff_destination() -> boblm_store::HandoffDestination {
     }
 }
 
+#[tokio::test]
+async fn retry_through_a_deleted_handoff_source_dispatches_the_original_message_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let store = Store::open(temp.path().join("retry-handoff.sqlite")).unwrap();
+    let now = boblm_server::schedule::now_ms();
+    let source = uuid::Uuid::new_v4().to_string();
+    let id = "ABCDEF12-0243-4000-8000-000000000001";
+    store.create_session(&source, "/", now).unwrap();
+    store
+        .append(boblm_store::NewMessage {
+            uuid: id,
+            session: &source,
+            role: "user",
+            content: "Please retry this",
+            delivery_state: "dispatching",
+            created_at: now,
+        })
+        .unwrap();
+    store.reject(id, None).unwrap();
+    store
+        .request_cross_handoff(&source, &test_handoff_destination(), now)
+        .unwrap();
+    let replacement = store
+        .finish_cross_handoff(&source, "Summary", None, now)
+        .unwrap();
+    let bootstrap = store
+        .reader()
+        .unwrap()
+        .outstanding_messages(&replacement)
+        .unwrap()
+        .remove(0);
+    store
+        .transition(&bootstrap.uuid, "queued", "started")
+        .unwrap();
+    store
+        .record_event(
+            &replacement,
+            "agent_event",
+            serde_json::json!({
+                "type": "command_lifecycle", "command_uuid": bootstrap.uuid, "state": "completed",
+            }),
+            now,
+        )
+        .unwrap();
+    store.delete_session(&source).unwrap();
+
+    let (inputs, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let token = "retry-handoff-owner-token";
+    let app = App::open(
+        store.clone(),
+        Arc::new(SpawnFactory { inputs }),
+        token.into(),
+    )
+    .await
+    .unwrap();
+    let router = app.router(Some(temp.path().into()));
+    let retry = || {
+        Request::builder()
+            .method("POST")
+            .uri("/commands/retryMessage")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Content-Type", "application/json")
+            .body(Body::from(
+                serde_json::json!({"sessionId": &source, "messageId": id}).to_string(),
+            ))
+            .unwrap()
+    };
+    let response = router.clone().oneshot(retry()).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let first = tokio::time::timeout(std::time::Duration::from_secs(5), received.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(first.uuid, id);
+    assert_eq!(first.content, "Please retry this");
+    assert_eq!(
+        router.oneshot(retry()).await.unwrap().status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert!(received.try_recv().is_err());
+    assert_eq!(
+        store
+            .reader()
+            .unwrap()
+            .message(id)
+            .unwrap()
+            .unwrap()
+            .session,
+        replacement
+    );
+    app.shutdown().await.unwrap();
+}
+
 struct HandoffFactory(SpawnFactory);
 
 #[async_trait]

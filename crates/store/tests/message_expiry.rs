@@ -102,7 +102,7 @@ fn an_expired_message_cannot_be_dispatched_or_retried() {
     let (_temp, store) = store_with(&[("old", "queued", now - 7 * HOUR)]);
     store.expire_stale("s", now, now - 6 * HOUR).unwrap();
     assert!(store.transition("old", "queued", "dispatching").is_err());
-    assert!(store.queue_retry("old", 0).is_err());
+    assert!(store.queue_retry("s", "old").is_err());
     assert_eq!(
         store
             .reader()

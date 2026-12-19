@@ -1311,9 +1311,11 @@ async fn set_idle_nudge(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<
 }
 async fn retry_message(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<CommandResponse> {
     let request: RetryMessage = body(&bytes)?;
-    let handle = app.handle(&request.session_id).await?;
-    handle
-        .retry(&boblm_runner::canonical_uuid(&request.message_id)?)
+    let message_id = &request.message_id;
+    let (_, _, handle) = app
+        .deliver(&request.session_id, |handle| async move {
+            handle.retry(message_id).await
+        })
         .await?;
     Ok(Json(CommandResponse {
         status: wire_status(handle.status().await?)?,

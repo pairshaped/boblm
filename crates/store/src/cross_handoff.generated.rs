@@ -135,6 +135,38 @@ pub fn bootstrap(conn: &Connection, params: BootstrapParams<'_>) -> Result<Vec<S
 }
 
 #[derive(Debug)]
+pub struct FlowParams<'a> {
+    pub session: &'a str,
+}
+
+const FLOW_SQL: &str = r"SELECT outgoing.replacement, incoming.bootstrap, request.instruction, request.turn_ended
+FROM (SELECT CAST(?1 AS TEXT) AS id) AS chat
+LEFT JOIN session_successors outgoing ON outgoing.source = chat.id
+LEFT JOIN session_successors incoming ON incoming.replacement = chat.id AND incoming.completed_at IS NULL
+LEFT JOIN cross_handoff_requests request ON request.session = chat.id AND request.abandoned = 0";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct FlowRow {
+    pub replacement: Option<String>,
+    pub bootstrap: Option<String>,
+    pub instruction: Option<String>,
+    pub turn_ended: Option<i64>,
+}
+
+pub fn flow(conn: &Connection, params: FlowParams<'_>) -> Result<Vec<FlowRow>> {
+    let mut stmt = conn.prepare_cached(FLOW_SQL)?;
+    let rows = stmt.query_map(params![params.session], |row| {
+        Ok(FlowRow {
+            replacement: row.get(0)?,
+            bootstrap: row.get(1)?,
+            instruction: row.get(2)?,
+            turn_ended: row.get(3)?,
+        })
+    })?;
+    rows.collect()
+}
+
+#[derive(Debug)]
 pub struct LinkParams<'a> {
     pub source: &'a str,
     pub replacement: &'a str,
@@ -162,15 +194,17 @@ pub struct PendingParams<'a> {
     pub source: &'a str,
 }
 
-const PENDING_SQL: &str = r"SELECT m.uuid, e.payload FROM messages m JOIN events e ON e.session = m.session
+const PENDING_SQL: &str = r"SELECT m.uuid, m.delivery_state, e.payload FROM messages m JOIN events e ON e.session = m.session
  AND e.kind = 'message_appended' AND json_extract(e.payload, '$.uuid') = m.uuid
-WHERE m.session = ?1 AND m.expired_at IS NULL AND m.delivery_state IN ('queued', 'dispatching', 'uncertain')
+WHERE m.session = ?1 AND m.role = 'user' AND m.expired_at IS NULL
+ AND m.delivery_state IN ('queued', 'dispatching', 'uncertain', 'rejected')
  AND m.uuid != (SELECT instruction FROM cross_handoff_requests WHERE session = ?1)
 ORDER BY m.seq";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PendingRow {
     pub uuid: String,
+    pub delivery_state: String,
     pub payload: String,
 }
 
@@ -179,7 +213,8 @@ pub fn pending(conn: &Connection, params: PendingParams<'_>) -> Result<Vec<Pendi
     let rows = stmt.query_map(params![params.source], |row| {
         Ok(PendingRow {
             uuid: row.get(0)?,
-            payload: row.get(1)?,
+            delivery_state: row.get(1)?,
+            payload: row.get(2)?,
         })
     })?;
     rows.collect()
@@ -189,20 +224,28 @@ pub fn pending(conn: &Connection, params: PendingParams<'_>) -> Result<Vec<Pendi
 pub struct MoveMessageParams<'a> {
     pub replacement: &'a str,
     pub seq: i64,
+    pub delivery_state: &'a str,
     pub now: i64,
     pub uuid: &'a str,
 }
 
 const MOVE_MESSAGE_SQL: &str = r"UPDATE messages SET session = ?1,
  seq = ?2,
- delivery_state = 'queued', retry_count = 0, created_at = ?3
-WHERE uuid = ?4";
+ retry_count = CASE WHEN delivery_state = 'rejected' THEN retry_count ELSE 0 END,
+ delivery_state = ?3, created_at = ?4
+WHERE uuid = ?5";
 
 pub fn move_message(conn: impl MutationConnection, params: MoveMessageParams<'_>) -> Result<usize> {
     let conn = conn.as_connection();
     conn.execute(
         MOVE_MESSAGE_SQL,
-        params![params.replacement, params.seq, params.now, params.uuid],
+        params![
+            params.replacement,
+            params.seq,
+            params.delivery_state,
+            params.now,
+            params.uuid
+        ],
     )
 }
 
@@ -398,7 +441,7 @@ pub struct ReconcileConsumedParams<'a> {
 }
 
 const RECONCILE_CONSUMED_SQL: &str = r"UPDATE messages SET delivery_state = 'started'
-WHERE session = ?1 AND delivery_state IN ('dispatching', 'uncertain', 'queued')
+WHERE session = ?1 AND expired_at IS NULL AND delivery_state IN ('dispatching', 'uncertain', 'queued', 'rejected')
  AND EXISTS (SELECT 1 FROM events e WHERE e.session = messages.session AND e.kind = 'agent_event'
   AND json_extract(e.payload, '$.type') = 'command_lifecycle'
   AND json_extract(e.payload, '$.state') IN ('started', 'completed')

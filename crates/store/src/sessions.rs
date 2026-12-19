@@ -240,6 +240,13 @@ impl Reader {
         Ok(sql::list(&self.conn)?)
     }
 
+    pub fn session(&self, id: &str) -> Result<Option<Session>> {
+        Ok(self
+            .sessions()?
+            .into_iter()
+            .find(|session| session.id == id))
+    }
+
     /// Immediate or root-linked subagents of this root chat.
     pub fn subagents_of_root(&self, root_session_id: &str) -> Result<Vec<String>> {
         Ok(sql::subagents(

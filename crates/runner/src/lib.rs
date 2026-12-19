@@ -554,16 +554,15 @@ impl Actor {
     }
     async fn session(&self) -> Result<Session> {
         let id = self.id.clone();
-        self.db(move |store| store.reader()?.sessions())
+        self.db(move |store| store.reader()?.session(&id))
             .await?
-            .into_iter()
-            .find(|s| s.id == id)
-            .ok_or_else(|| {
-                Error::Invalid(format!(
-                    "No chat with ID {} exists on this server.",
-                    boblm_protocol::client::shown(&self.id)
-                ))
-            })
+            .ok_or_else(|| self.missing_session())
+    }
+    fn missing_session(&self) -> Error {
+        Error::Invalid(format!(
+            "No chat with ID {} exists on this server.",
+            boblm_protocol::client::shown(&self.id)
+        ))
     }
     async fn remember_account(&self) -> Result<()> {
         let session = self.session().await?;
@@ -1151,11 +1150,19 @@ impl Actor {
                 let message = self
                     .db(move |store| {
                         let reader = store.reader()?;
-                        if let Some(message) = reader
-                            .message(&requested)?
-                            .filter(|message| message.session == id)
-                        {
-                            return Ok(Some(message));
+                        let target = reader.delivery_target(&id)?;
+                        if target != id {
+                            return Err(boblm_store::Error::ChatMoved(target));
+                        }
+                        if let Some(message) = reader.message(&requested)? {
+                            if message.session == id {
+                                return Ok(Some(message));
+                            }
+                            if reader.delivery_target(&message.session)? == id {
+                                // Keep this exact ID bound to the source's receipt even if
+                                // a different legacy message has its lowercase spelling.
+                                return Ok(None);
+                            }
                         }
                         Ok(reader
                             .message(&canonical)?
@@ -1167,6 +1174,11 @@ impl Actor {
                             "This chat has no message with ID {uuid}, so there is nothing to retry."
                         ))
                     })?;
+                if message.role != "user" {
+                    return Err(Error::Invalid(
+                        "BobLM owns this message. Retry an inbound chat message instead.".into(),
+                    ));
+                }
                 if message.delivery_state != "rejected" {
                     let why = match message.delivery_state.as_str() {
                         "uncertain" => {
@@ -1186,7 +1198,10 @@ impl Actor {
                     ));
                 }
                 let stored = message.uuid.clone();
-                self.db(move |store| store.queue_retry(&stored, 0)).await?;
+                let id = self.id.clone();
+                self.db(move |store| store.queue_retry(&id, &stored))
+                    .await?;
+                self.check_cross_handoff = true;
                 self.release_hold();
                 self.set_stopped(false).await?;
                 self.refresh().await?;
@@ -1646,19 +1661,24 @@ impl Actor {
             // A queued compaction marker wins over concurrently accepted input.
             self.consume_ready_events().await?;
             use boblm_store::HandoffFlow;
-            let archived = self.session().await?.archived;
-            let flow = if archived {
-                let id = self.id.clone();
-                self.db(move |store| store.reader()?.handoff_flow(&id))
-                    .await?
+            let id = self.id.clone();
+            let (session, flow) = self
+                .db(move |store| {
+                    let reader = store.reader()?;
+                    Ok((reader.session(&id)?, reader.handoff_flow(&id)?))
+                })
+                .await?;
+            let session = session.ok_or_else(|| self.missing_session())?;
+            let flow = if session.archived {
+                flow
             } else {
-                self.cross_handoff_flow().await?
+                self.cross_handoff_flow(&session, flow).await?
             };
             self.handoff_fence = matches!(
                 flow,
                 HandoffFlow::Requested { .. } | HandoffFlow::Bootstrap(_)
             );
-            if archived
+            if session.archived
                 || self.compacting
                 || self.stop_deadline.is_some()
                 || matches!(flow, HandoffFlow::Moved)
@@ -2199,14 +2219,7 @@ impl Actor {
                         }
                         _ => {}
                     }
-                } else if {
-                    let id = self.id.clone();
-                    matches!(
-                        self.db(move |store| store.reader()?.handoff_flow(&id))
-                            .await?,
-                        boblm_store::HandoffFlow::Normal
-                    )
-                } {
+                } else if !self.handoff_fence {
                     self.maybe_auto_compact(
                         subtype.as_deref() == Some("context_overflow"),
                         succeeded,

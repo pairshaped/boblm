@@ -122,8 +122,8 @@ Rejection, its requeue or its delivery_rejected event commit in one
 transaction. Rejected input returns to queued in its original sequence position. It retries
 automatically at idle, at most twice. Retry counts persist across restarts.
 After those retries fail it stays rejected and emits a delivery_rejected event
-with Retry available. Explicit retry resets the automatic retry count. It is
-available for rejected messages; uncertain input is never replayed.
+with Retry available. An explicit retry resets the automatic retry count and starts a fresh
+queue expiry window. Only rejected input can be retried.
 
 The acknowledgment deadline starts at dispatch with ACK_DEADLINE (60 seconds). The first
 result shortens the remaining window to at most ACK_DEADLINE_AFTER_RESULT (30 seconds),

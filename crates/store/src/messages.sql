@@ -24,6 +24,10 @@ AND json_extract(payload, '$.uuid') = @uuid LIMIT 1;
 -- func: queue_retry
 UPDATE messages SET delivery_state = 'queued', retry_count = @retry_count WHERE uuid = @uuid AND delivery_state = 'rejected' AND expired_at IS NULL;
 
+-- func: owner_retry
+UPDATE messages SET delivery_state = 'queued', retry_count = 0, created_at = @now
+WHERE uuid = @uuid AND session = @session AND role = 'user' AND delivery_state = 'rejected' AND expired_at IS NULL;
+
 -- func: outstanding
 SELECT uuid, session, seq, role, content, CASE WHEN expired_at IS NOT NULL THEN 'expired' ELSE delivery_state END AS delivery_state, created_at, retry_count, expired_from FROM messages
 WHERE session = @session AND expired_at IS NULL AND delivery_state IN ('queued', 'dispatching', 'uncertain', 'rejected')

@@ -83,6 +83,78 @@ fn route(agent: &str, reset: i64) -> HandoffDestination {
     }
 }
 
+#[test]
+fn a_rejected_message_is_retryable_in_the_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("boblm.db")).unwrap();
+    store.create_session("source", "/", 1).unwrap();
+    for (uuid, state) in [
+        ("refused", "dispatching"),
+        ("uncertain", "uncertain"),
+        ("stale", "queued"),
+    ] {
+        store
+            .append(NewMessage {
+                uuid,
+                session: "source",
+                role: "user",
+                content: uuid,
+                delivery_state: state,
+                created_at: if uuid == "stale" { 1 } else { 2 },
+            })
+            .unwrap();
+    }
+    store.expire_stale("source", 4, 1).unwrap();
+    store.reject("refused", Some(2)).unwrap();
+    store
+        .transition("refused", "queued", "dispatching")
+        .unwrap();
+    store.reject("refused", None).unwrap();
+    assert!(
+        store
+            .request_cross_handoff("source", &route("codex", 19), 4)
+            .unwrap()
+    );
+    store.fail_cross_handoff("source", 5).unwrap();
+    assert!(
+        store
+            .request_cross_handoff("source", &route("codex", 20), 5)
+            .unwrap()
+    );
+    let replacement = store
+        .finish_cross_handoff("source", "Summary", None, 6)
+        .unwrap();
+    let reader = store.reader().unwrap();
+    let pending = reader.outstanding_messages(&replacement).unwrap();
+    assert_eq!(
+        pending
+            .iter()
+            .skip(1)
+            .map(|input| (input.uuid.as_str(), input.delivery_state.as_str()))
+            .collect::<Vec<_>>(),
+        [("refused", "rejected"), ("uncertain", "queued")],
+    );
+    assert_eq!(pending[1].retry_count, 2);
+    let stale = reader.message("stale").unwrap().unwrap();
+    assert_eq!(
+        (stale.session.as_str(), stale.delivery_state.as_str()),
+        ("source", "expired")
+    );
+    assert!(
+        matches!(store.queue_retry("source", "refused"), Err(boblm_store::Error::ChatMoved(target)) if target == replacement)
+    );
+    store.queue_retry(&replacement, "refused").unwrap();
+    let retried = reader.message("refused").unwrap().unwrap();
+    assert!(
+        retried.created_at > 6,
+        "an explicit Retry starts a fresh queue window"
+    );
+    assert_eq!(
+        (retried.session, retried.delivery_state, retried.retry_count),
+        (replacement, "queued".into(), 0)
+    );
+}
+
 fn acknowledge_bootstrap(store: &Store, id: &str, now: i64) {
     let bootstrap = store
         .reader()

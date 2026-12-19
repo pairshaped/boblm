@@ -172,6 +172,24 @@ pub fn queue_retry(conn: impl MutationConnection, params: QueueRetryParams<'_>) 
 }
 
 #[derive(Debug)]
+pub struct OwnerRetryParams<'a> {
+    pub now: i64,
+    pub uuid: &'a str,
+    pub session: &'a str,
+}
+
+const OWNER_RETRY_SQL: &str = r"UPDATE messages SET delivery_state = 'queued', retry_count = 0, created_at = ?1
+WHERE uuid = ?2 AND session = ?3 AND role = 'user' AND delivery_state = 'rejected' AND expired_at IS NULL";
+
+pub fn owner_retry(conn: impl MutationConnection, params: OwnerRetryParams<'_>) -> Result<usize> {
+    let conn = conn.as_connection();
+    conn.execute(
+        OWNER_RETRY_SQL,
+        params![params.now, params.uuid, params.session],
+    )
+}
+
+#[derive(Debug)]
 pub struct OutstandingParams<'a> {
     pub session: &'a str,
 }

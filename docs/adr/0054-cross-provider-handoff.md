@@ -73,8 +73,9 @@ runner restart or duplicate trigger cannot create a second replacement.
      schedules, open questions and pending answer deliveries. It carries the current subagent
      round, last peer sender, idle nudge preference and accepted nudge messages. Pending nudge
      opportunities stay with the source result because the handoff starts a new turn.
-   - moves held, queued and unacknowledged inbound messages to the replacement's queue behind
-     the handoff message, in their original order;
+   - moves held, queued and unacknowledged inbound messages behind the handoff message, in
+     their original order. Rejected input keeps its original ID and rejection state. The owner
+     can retry it through either chat ID;
    - marks the source `handed_off`.
 
    The source runner drains available lifecycle events before committing the cutover and stops

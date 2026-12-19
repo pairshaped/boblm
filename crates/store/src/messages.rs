@@ -257,22 +257,24 @@ impl Store {
         }
     }
 
-    /// Runner supplies the next automatic retry count, or zero for an explicit retry.
-    pub fn queue_retry(&self, uuid: &str, retry_count: i64) -> Result<()> {
+    /// Explicit Retry starts a fresh queue window and keeps the chat and message identity.
+    pub fn queue_retry(&self, session: &str, uuid: &str) -> Result<()> {
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
         let tx = conn.transaction()?;
-        let message = sql::lookup(&tx, sql::LookupParams { uuid })?
-            .pop()
-            .ok_or(Error::Transition)?;
-        if sql::queue_retry(&tx, sql::QueueRetryParams { uuid, retry_count })? != 1 {
+        let target = crate::cross_handoff::delivery_target(&tx, session)?;
+        if target != session {
+            return Err(Error::ChatMoved(target));
+        }
+        let now = crate::events::now_ms();
+        if sql::owner_retry(&tx, sql::OwnerRetryParams { session, uuid, now })? != 1 {
             return Err(Error::Transition);
         }
         crate::events::append(
             &tx,
-            &message.session,
+            session,
             "delivery_changed",
-            serde_json::json!({"uuid": uuid, "delivery_state": "queued", "retry_count": retry_count}),
-            crate::events::now_ms(),
+            serde_json::json!({"uuid": uuid, "delivery_state": "queued", "retry_count": 0}),
+            now,
         )?;
         tx.commit()?;
         Ok(())

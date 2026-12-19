@@ -24,20 +24,29 @@ FROM cross_handoff_requests WHERE session = @session AND abandoned = 0;
 -- func: bootstrap
 SELECT bootstrap FROM session_successors WHERE replacement = @session AND completed_at IS NULL;
 
+-- func: flow
+SELECT outgoing.replacement, incoming.bootstrap, request.instruction, request.turn_ended
+FROM (SELECT CAST(@session AS TEXT) AS id) AS chat
+LEFT JOIN session_successors outgoing ON outgoing.source = chat.id
+LEFT JOIN session_successors incoming ON incoming.replacement = chat.id AND incoming.completed_at IS NULL
+LEFT JOIN cross_handoff_requests request ON request.session = chat.id AND request.abandoned = 0;
+
 -- func: link
 INSERT INTO session_successors(source, replacement, bootstrap, reply_to) VALUES (@source, @replacement, @bootstrap, @reply_to);
 
 -- func: pending
-SELECT m.uuid, e.payload FROM messages m JOIN events e ON e.session = m.session
+SELECT m.uuid, m.delivery_state, e.payload FROM messages m JOIN events e ON e.session = m.session
  AND e.kind = 'message_appended' AND json_extract(e.payload, '$.uuid') = m.uuid
-WHERE m.session = @source AND m.expired_at IS NULL AND m.delivery_state IN ('queued', 'dispatching', 'uncertain')
+WHERE m.session = @source AND m.role = 'user' AND m.expired_at IS NULL
+ AND m.delivery_state IN ('queued', 'dispatching', 'uncertain', 'rejected')
  AND m.uuid != (SELECT instruction FROM cross_handoff_requests WHERE session = @source)
 ORDER BY m.seq;
 
 -- func: move_message
 UPDATE messages SET session = @replacement,
  seq = @seq,
- delivery_state = 'queued', retry_count = 0, created_at = @now
+ retry_count = CASE WHEN delivery_state = 'rejected' THEN retry_count ELSE 0 END,
+ delivery_state = @delivery_state, created_at = @now
 WHERE uuid = @uuid;
 
 -- func: move_attachments
@@ -83,7 +92,7 @@ UPDATE sessions SET idle_nudge_enabled = @enabled WHERE id = @replacement;
 
 -- func: reconcile_consumed
 UPDATE messages SET delivery_state = 'started'
-WHERE session = @source AND delivery_state IN ('dispatching', 'uncertain', 'queued')
+WHERE session = @source AND expired_at IS NULL AND delivery_state IN ('dispatching', 'uncertain', 'queued', 'rejected')
  AND EXISTS (SELECT 1 FROM events e WHERE e.session = messages.session AND e.kind = 'agent_event'
   AND json_extract(e.payload, '$.type') = 'command_lifecycle'
   AND json_extract(e.payload, '$.state') IN ('started', 'completed')

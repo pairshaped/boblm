@@ -93,19 +93,18 @@ impl Reader {
     }
 
     pub fn handoff_flow(&self, session: &str) -> Result<HandoffFlow> {
-        if successor(&self.conn, session)?.is_some() {
-            return Ok(HandoffFlow::Moved);
-        }
-        if let Some(uuid) = sql::bootstrap(&self.conn, sql::BootstrapParams { session })?.pop() {
-            return Ok(HandoffFlow::Bootstrap(uuid));
-        }
-        if let Some(row) = sql::requested(&self.conn, sql::RequestedParams { session })?.pop() {
-            return Ok(HandoffFlow::Requested {
-                instruction: row.instruction,
-                turn_ended: row.turn_ended != 0,
-            });
-        }
-        Ok(HandoffFlow::Normal)
+        let row = sql::flow(&self.conn, sql::FlowParams { session })?
+            .pop()
+            .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        Ok(match (row.replacement, row.bootstrap, row.instruction) {
+            (Some(_), _, _) => HandoffFlow::Moved,
+            (_, Some(uuid), _) => HandoffFlow::Bootstrap(uuid),
+            (_, _, Some(instruction)) => HandoffFlow::Requested {
+                instruction,
+                turn_ended: row.turn_ended == Some(1),
+            },
+            _ => HandoffFlow::Normal,
+        })
     }
 
     pub fn is_handoff_replacement(&self, id: &str) -> Result<bool> {
@@ -124,13 +123,20 @@ impl Reader {
     }
 }
 
-fn enqueue(tx: &Transaction<'_>, session: &str, uuid: &str, text: &str, now: i64) -> Result<()> {
+fn enqueue(
+    tx: &Transaction<'_>,
+    session: &str,
+    uuid: &str,
+    role: &str,
+    text: &str,
+    now: i64,
+) -> Result<()> {
     messages::sql::append(
         tx,
         crate::NewMessage {
             uuid,
             session,
-            role: "user",
+            role,
             content: text,
             delivery_state: "queued",
             created_at: now,
@@ -141,7 +147,7 @@ fn enqueue(tx: &Transaction<'_>, session: &str, uuid: &str, text: &str, now: i64
         session,
         "message_appended",
         json!({
-            "uuid": uuid, "role": "user", "content": text, "delivery_state": "queued",
+            "uuid": uuid, "role": role, "content": text, "delivery_state": "queued",
         }),
         now,
     )
@@ -174,6 +180,7 @@ impl Store {
                 &tx,
                 session,
                 &instruction,
+                "system",
                 boblm_tuning::HANDOFF_INSTRUCTION,
                 now,
             )?;
@@ -201,6 +208,7 @@ impl Store {
                     &tx,
                     session,
                     &instruction,
+                    "system",
                     boblm_tuning::HANDOFF_INSTRUCTION,
                     now,
                 )?;
@@ -380,7 +388,7 @@ impl Store {
                 account_key: Some(&request.account_key),
             },
         )?;
-        enqueue(&tx, &replacement, &bootstrap, &text, now)?;
+        enqueue(&tx, &replacement, &bootstrap, "user", &text, now)?;
         let consumed = sql::reconcile_consumed(&tx, sql::ReconcileConsumedParams { source })?;
         for uuid in consumed {
             events::append(
@@ -396,18 +404,24 @@ impl Store {
         let held = sql::pending(&tx, sql::PendingParams { source })?;
         let continue_without_input = held.is_empty();
         for (index, pending) in held.into_iter().enumerate() {
+            let state = if pending.delivery_state == "rejected" {
+                "rejected"
+            } else {
+                "queued"
+            };
             sql::move_message(
                 &tx,
                 sql::MoveMessageParams {
                     uuid: &pending.uuid,
                     replacement: &replacement,
                     seq: index as i64 + 2,
+                    delivery_state: state,
                     now,
                 },
             )?;
             let mut payload: Value =
                 serde_json::from_str(&pending.payload).map_err(std::io::Error::other)?;
-            payload["delivery_state"] = "queued".into();
+            payload["delivery_state"] = state.into();
             events::append(&tx, &replacement, "message_appended", payload, now)?;
         }
         if continue_without_input {
@@ -415,6 +429,7 @@ impl Store {
                 &tx,
                 &replacement,
                 &uuid::Uuid::new_v4().to_string(),
+                "user",
                 "Continue any unfinished work described in the handoff summary. If the work is complete or you need an owner decision, report the current state.",
                 now,
             )?;

@@ -1,12 +1,12 @@
-use super::{Actor, Error, Result, now};
+use super::{Actor, Error, Result, Session, now};
 use boblm_store::HandoffFlow;
 
 impl Actor {
-    pub(super) async fn cross_handoff_flow(&mut self) -> Result<HandoffFlow> {
-        let id = self.id.clone();
-        let mut flow = self
-            .db(move |store| store.reader()?.handoff_flow(&id))
-            .await?;
+    pub(super) async fn cross_handoff_flow(
+        &mut self,
+        session: &Session,
+        mut flow: HandoffFlow,
+    ) -> Result<HandoffFlow> {
         if matches!(flow, HandoffFlow::Moved) {
             if self.driver.is_some() {
                 // The cutover transaction already settled the durable input. No source
@@ -53,10 +53,9 @@ impl Actor {
                     .is_some_and(|jobs| !jobs.tasks.is_empty()))
         {
             self.check_cross_handoff = false;
-            let session = self.session().await?;
             match self
                 .factory
-                .cross_handoff_destination(&self.store, &session, self.active)
+                .cross_handoff_destination(&self.store, session, self.active)
                 .await
             {
                 Ok(Some(route)) => {
