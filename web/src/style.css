@@ -571,11 +571,13 @@ small {
 .markdown ol {
   padding-left: 2.4em;
 }
-.markdown a {
+.markdown a,
+.question-option a {
   color: inherit;
   text-decoration: underline;
 }
-.markdown code {
+.markdown code,
+.question-option code {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 0.85em;
   background: var(--color-tool-message);
@@ -1306,9 +1308,8 @@ pre {
   padding: 0;
   border: 0;
 }
-.questions legend {
+.questions .question-text {
   margin-bottom: 12px;
-  white-space: pre-wrap;
 }
 .question-option {
   font-size: inherit;

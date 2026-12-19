@@ -112,3 +112,16 @@ test("half-written markdown still renders without throwing", () => {
 test("the same text renders to the same HTML every time", () => {
   assert.equal(renderMarkdown("**x**"), renderMarkdown("**x**"));
 });
+
+test("inline markdown renders without a paragraph and keeps raw HTML and images as text", async () => {
+  const { renderInlineMarkdown } = await import("../src/markdown.ts");
+  const host = dom.window.document.createElement("span");
+  host.innerHTML = renderInlineMarkdown(
+    'Use `a` **now** <img src=x onerror="alert(1)"> ![t](http://x/y.png)',
+  );
+  assert.equal(host.querySelector("p"), null);
+  assert.equal(host.querySelector("code")?.textContent, "a");
+  assert.equal(host.querySelector("strong")?.textContent, "now");
+  assert.equal(host.querySelector("img"), null);
+  assert.match(host.textContent!, /<img src=x/);
+});

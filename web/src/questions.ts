@@ -1,5 +1,10 @@
 import { h, bindEvents } from "@pairshaped/hypertea/program";
 import type { Model, Msg } from "./app.ts";
+import {
+  copyCodeClick,
+  renderInlineMarkdown,
+  renderMarkdown,
+} from "./markdown.ts";
 const on = bindEvents<Msg>();
 
 export function questionsContent(model: Model) {
@@ -55,10 +60,20 @@ export function questionsContent(model: Model) {
         subagentLabel(q.sessionId)
           ? h("p", { class: "question-subagent" }, subagentLabel(q.sessionId))
           : null,
+        // A legend holds only inline content, so the rendered question labels the fieldset.
+        h("div", {
+          class: "markdown question-text",
+          id: `question-text-${q.id}`,
+          innerHTML: renderMarkdown(q.question),
+          onClick: {
+            kind: "eventBinding" as const,
+            preventDefault: false,
+            toMsg: copyCodeClick,
+          },
+        }),
         h(
           "fieldset",
-          { disabled: saving },
-          h("legend", {}, q.question),
+          { disabled: saving, "aria-labelledby": `question-text-${q.id}` },
           q.choices.map((choice, index) =>
             h(
               "label",
@@ -74,7 +89,7 @@ export function questionsContent(model: Model) {
                   choice: index,
                 }),
               }),
-              h("span", {}, choice),
+              h("span", { innerHTML: renderInlineMarkdown(choice) }),
             ),
           ),
           h(

@@ -7,7 +7,7 @@ import {
   type Timeline,
 } from "./timeline.ts";
 import { groupToolRows, type VisibleRow } from "./tool-groups.ts";
-import { renderMarkdown } from "./markdown.ts";
+import { copyCodeClick, renderMarkdown } from "./markdown.ts";
 import { messageTime } from "./message-time.ts";
 import {
   subagentsFrom,
@@ -4044,16 +4044,6 @@ function actionIcon(kind: "copy" | "speaker" | "stop" | "expand" | "collapse") {
               stroke: "none",
             }),
   );
-}
-/** One listener on the message catches clicks on the copy buttons inside rendered code blocks. */
-function copyCodeClick(event: Event): Msg {
-  const button = (event.target as Element | null)?.closest?.(
-    "button.copy-code",
-  );
-  const code = button?.parentElement?.querySelector("code")?.textContent;
-  return button && code != null
-    ? { type: "copyText", text: code, source: button as HTMLElement }
-    : { type: "noop" };
 }
 export function chatRows(events: ReadonlyArray<StoredEvent>, agent = "claude") {
   return projectEvents(emptyTimeline(), events, agentName(agent)).rows.map(

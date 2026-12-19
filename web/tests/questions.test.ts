@@ -314,3 +314,65 @@ test("opening the questions dialog loads a fresh list and discards older replies
     ),
   );
 });
+
+test("question text renders markdown, choices render inline markdown, and raw HTML stays text", async () => {
+  const { JSDOM } = await import("jsdom");
+  const { mountProgram } = await import("@pairshaped/hypertea/testing");
+  const dom = new JSDOM('<div id="app"></div>', {
+    pretendToBeVisual: true,
+    url: "http://localhost",
+  });
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    Node: dom.window.Node,
+    Element: dom.window.Element,
+    HTMLElement: dom.window.HTMLElement,
+    HTMLInputElement: dom.window.HTMLInputElement,
+    HTMLTextAreaElement: dom.window.HTMLTextAreaElement,
+    HTMLSelectElement: dom.window.HTMLSelectElement,
+    requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
+    cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+  });
+  const markdown = {
+    ...question,
+    question:
+      "12. Pick **one**:\n\n- `alpha` first\n- beta\n\n```sh\nbin/check\n```\n\n<script>alert(1)</script>",
+    choices: ["Use `alpha` (**recommended**)", "Neither"],
+  };
+  const handle = mountProgram({
+    flags: { ...base, questions: [markdown], questionsOpen: true },
+    node: dom.window.document.querySelector<HTMLElement>("#app")!,
+    program,
+  });
+  try {
+    await handle.settle();
+    const doc = dom.window.document;
+    const text = doc.querySelector<HTMLElement>(".question-text")!;
+    assert.equal(text.querySelector("strong")?.textContent, "one");
+    // A numbered question is an ordered list starting at its number, so "12." still shows.
+    assert.equal(text.querySelector("ol")?.getAttribute("start"), "12");
+    assert.equal(text.querySelectorAll("ul > li").length, 2);
+    assert.equal(text.querySelector("li code")?.textContent, "alpha");
+    assert.equal(doc.querySelector("#app script"), null, "raw HTML is not run");
+    assert.match(text.textContent!, /<script>/, "raw HTML shows as text");
+    const fieldset = doc.querySelector("fieldset")!;
+    assert.equal(fieldset.getAttribute("aria-labelledby"), text.id);
+    const choice =
+      doc.querySelectorAll<HTMLInputElement>("input[type=radio]")[0]!
+        .parentElement!;
+    assert.equal(choice.querySelector("code")?.textContent, "alpha");
+    assert.equal(choice.querySelector("strong")?.textContent, "recommended");
+    assert.equal(choice.querySelector("p"), null, "choices stay inline");
+    text.querySelector<HTMLButtonElement>("button.copy-code")!.click();
+    await handle.settle();
+    assert.ok(
+      handle
+        .effects()
+        .some((e) => e.effect.type === "copy" && e.effect.text === "bin/check"),
+    );
+  } finally {
+    handle.stop();
+    dom.window.close();
+  }
+});

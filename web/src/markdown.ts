@@ -1,5 +1,6 @@
 import createDOMPurify from "dompurify";
 import { Marked } from "marked";
+import type { Msg } from "./app.ts";
 
 const escapeHtml = (text: string) =>
   text
@@ -48,18 +49,45 @@ function sanitizer(): Purifier {
 const cache = new Map<string, string>();
 const cacheLimit = 400;
 
-/** Sanitized HTML for an agent message. Rendering is pure in the text, so results are cached. */
-export function renderMarkdown(text: string): string {
-  const hit = cache.get(text);
+/** Rendering is pure in the text, so results are cached under a key naming the mode. */
+function cached(key: string, render: () => string): string {
+  const hit = cache.get(key);
   if (hit !== undefined) return hit;
-  const html = sanitizer()
-    .sanitize(parser.parse(text, { async: false }), {
-      FORBID_TAGS: ["style", "img", "form", "input", "textarea", "select"],
-      FORBID_ATTR: ["style"],
-    })
-    .replaceAll("<table>", '<div class="table-scroll"><table>')
-    .replaceAll("</table>", "</table></div>");
+  const html = render();
   if (cache.size >= cacheLimit) cache.delete(cache.keys().next().value!);
-  cache.set(text, html);
+  cache.set(key, html);
   return html;
+}
+
+const sanitize = (html: string) =>
+  sanitizer().sanitize(html, {
+    FORBID_TAGS: ["style", "img", "form", "input", "textarea", "select"],
+    FORBID_ATTR: ["style"],
+  });
+
+/** Sanitized HTML for an agent message. */
+export function renderMarkdown(text: string): string {
+  return cached(`block:${text}`, () =>
+    sanitize(parser.parse(text, { async: false }))
+      .replaceAll("<table>", '<div class="table-scroll"><table>')
+      .replaceAll("</table>", "</table></div>"),
+  );
+}
+
+/** Sanitized HTML for one line of agent text that sits inside other markup, such as a label. */
+export function renderInlineMarkdown(text: string): string {
+  return cached(`inline:${text}`, () =>
+    sanitize(parser.parseInline(text, { async: false })),
+  );
+}
+
+/** One listener on rendered markdown catches clicks on the copy buttons inside its code blocks. */
+export function copyCodeClick(event: Event): Msg {
+  const button = (event.target as Element | null)?.closest?.(
+    "button.copy-code",
+  );
+  const code = button?.parentElement?.querySelector("code")?.textContent;
+  return button && code != null
+    ? { type: "copyText", text: code, source: button as HTMLElement }
+    : { type: "noop" };
 }
