@@ -139,13 +139,13 @@ test("a project is removed by the server's say-so and only appears removable whe
   assert.match(kept.error, /still has 1 chat/);
 });
 
-test("the New chat dialog opens on a project with Opus high, and picking a model resets an invalid effort", () => {
+test("the New chat dialog opens on a project with Opus medium, and picking a model resets an invalid effort", () => {
   const [open] = update(base, { type: "openNewChat", projectId: P1 });
   assert.deepEqual(open.newChat, {
     name: "",
     projectId: P1,
     model: "opus",
-    effort: "high",
+    effort: "medium",
   });
   const remembered = {
     ...base,
@@ -157,7 +157,7 @@ test("the New chat dialog opens on a project with Opus high, and picking a model
       name: "",
       projectId: P2,
       model: "opus",
-      effort: "high",
+      effort: "medium",
     },
   );
   // Previous choices do not change the default for a new chat.
@@ -168,7 +168,7 @@ test("the New chat dialog opens on a project with Opus high, and picking a model
       name: "",
       projectId: P1,
       model: "opus",
-      effort: "high",
+      effort: "medium",
     },
   );
   const [picked] = update(remembered, { type: "openNewChat", projectId: P1 });
@@ -308,7 +308,7 @@ test("a new chat starts on the model the server suggests, and falls back to the 
     name: "",
     projectId: P1,
     model: "gpt-6.3-astra",
-    effort: "high",
+    effort: "medium",
   });
   // The owner's last choice never decides the default.
   assert.equal(

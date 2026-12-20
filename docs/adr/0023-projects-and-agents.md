@@ -34,7 +34,7 @@ says to start a new chat to use the other agent. The catalog's Codex entries mat
 
 The New chat dialog, opened from a project, asks for the model (one list, grouped by agent) and
 the reasoning effort that model supports. The dialog opens on the server's suggested model
-(see "New chat default") at `DEFAULT_EFFORT` (high) when that model accepts it, including
+(see "New chat default") at `DEFAULT_EFFORT` (medium) when that model accepts it, including
 browsers with an earlier remembered choice. Chats created in the dialog start at Normal speed.
 Existing chats keep their stored model, effort and speed. Changing the model
 in the footer preserves the speed if the new model supports it and otherwise

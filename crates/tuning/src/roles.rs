@@ -37,7 +37,7 @@ impl Role {
     }
 }
 
-/// Implementer work is either simple or hard. Other roles take no difficulty.
+/// Planners and implementers use simple or hard. Reviewers use their step’s fixed effort.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Difficulty {
     Simple,
@@ -215,15 +215,15 @@ pub const IMPLEMENTER_STEPS: &[RoleStep] = &[
     RoleStep {
         id: StepId::ImplementerCodexPlan,
         model: MODEL_GPT_6_2_SOL,
-        simple_effort: ROLE_IMPLEMENTER_CODEX_EFFORT,
-        hard_effort: ROLE_IMPLEMENTER_CODEX_EFFORT,
+        simple_effort: DEFAULT_EFFORT,
+        hard_effort: ROLE_HARD_EFFORT,
         account: AccountKind::CodexPlan,
     },
     RoleStep {
         id: StepId::ImplementerClaude,
         model: MODEL_SONNET,
-        simple_effort: ROLE_IMPLEMENTER_SIMPLE_EFFORT,
-        hard_effort: ROLE_IMPLEMENTER_HARD_EFFORT,
+        simple_effort: DEFAULT_EFFORT,
+        hard_effort: ROLE_HARD_EFFORT,
         account: AccountKind::ClaudePlan,
     },
 ];
@@ -281,15 +281,15 @@ pub const PLANNER_STEPS: &[RoleStep] = &[
     RoleStep {
         id: StepId::PlannerClaude,
         model: MODEL_OPUS,
-        simple_effort: ROLE_PLANNER_EFFORT,
-        hard_effort: ROLE_PLANNER_EFFORT,
+        simple_effort: DEFAULT_EFFORT,
+        hard_effort: ROLE_HARD_EFFORT,
         account: AccountKind::ClaudePlan,
     },
     RoleStep {
         id: StepId::PlannerCodexPlan,
         model: MODEL_GPT_6_3_ASTRA,
-        simple_effort: ROLE_PLANNER_EFFORT,
-        hard_effort: ROLE_PLANNER_EFFORT,
+        simple_effort: DEFAULT_EFFORT,
+        hard_effort: ROLE_HARD_EFFORT,
         account: AccountKind::CodexPlan,
     },
 ];
@@ -901,13 +901,9 @@ fn resolve_core(
             });
             continue;
         }
-        let effort = if role != Role::Implementer {
-            step.hard_effort
-        } else {
-            match difficulty {
-                Difficulty::Simple => step.simple_effort,
-                Difficulty::Hard => step.hard_effort,
-            }
+        let effort = match difficulty {
+            Difficulty::Simple => step.simple_effort,
+            Difficulty::Hard => step.hard_effort,
         };
         if !configured(step.id) {
             rejections.push(StepRejection {
@@ -1241,31 +1237,29 @@ mod tests {
                 reading(AccountKind::CodexPlan, Some(0.0), Some(codex_reset)),
                 reading(AccountKind::ClaudePlan, Some(0.0), Some(claude_reset)),
             ];
-            for difficulty in [Difficulty::Simple, Difficulty::Hard] {
-                let RouteOutcome::Chosen(route) = super::resolve(
-                    Role::Implementer,
-                    difficulty,
-                    &readings,
-                    &[],
-                    ApiHeadroom::default(),
-                    1000,
-                ) else {
-                    panic!("implementer should route");
-                };
-                assert_eq!(route.model, implementer);
+            for (role, expected_model) in
+                [(Role::Implementer, implementer), (Role::Planner, planner)]
+            {
+                for (difficulty, effort) in
+                    [(Difficulty::Simple, "medium"), (Difficulty::Hard, "high")]
+                {
+                    let RouteOutcome::Chosen(route) = super::resolve(
+                        role,
+                        difficulty,
+                        &readings,
+                        &[],
+                        ApiHeadroom::default(),
+                        1000,
+                    ) else {
+                        panic!("{role:?} should route");
+                    };
+                    assert_eq!(route.model, expected_model);
+                    assert_eq!(
+                        route.effort, effort,
+                        "{role:?} {difficulty:?} on {expected_model}"
+                    );
+                }
             }
-            let RouteOutcome::Chosen(route) = super::resolve(
-                Role::Planner,
-                Difficulty::Simple,
-                &readings,
-                &[],
-                ApiHeadroom::default(),
-                1000,
-            ) else {
-                panic!("planner should route");
-            };
-            assert_eq!(route.model, planner);
-            assert_eq!(route.effort, ROLE_PLANNER_EFFORT);
         }
         let readings = [
             reading(AccountKind::CodexPlan, Some(0.0), Some(2000)),
@@ -1515,12 +1509,10 @@ mod tests {
                         if role == Role::Implementer {
                             assert_eq!(
                                 route.effort,
-                                if step == StepId::ImplementerCodexPlan {
-                                    ROLE_IMPLEMENTER_CODEX_EFFORT
-                                } else if difficulty == Difficulty::Simple {
-                                    ROLE_IMPLEMENTER_SIMPLE_EFFORT
+                                if difficulty == Difficulty::Simple {
+                                    DEFAULT_EFFORT
                                 } else {
-                                    ROLE_IMPLEMENTER_HARD_EFFORT
+                                    ROLE_HARD_EFFORT
                                 }
                             );
                         }
@@ -1594,7 +1586,7 @@ mod tests {
                 RouteOutcome::Chosen(route) => {
                     assert!(available);
                     assert_eq!(route.model, MODEL_OPUS);
-                    assert_eq!(route.effort, ROLE_PLANNER_EFFORT);
+                    assert_eq!(route.effort, DEFAULT_EFFORT);
                     assert_eq!(route.account, AccountKind::ClaudePlan);
                     assert_eq!(route.step, StepId::PlannerClaude);
                 }
@@ -1645,7 +1637,7 @@ mod tests {
             (
                 StepId::PlannerCodexPlan,
                 MODEL_GPT_6_3_ASTRA,
-                ROLE_PLANNER_EFFORT,
+                DEFAULT_EFFORT,
                 AccountKind::CodexPlan
             )
         );
@@ -1804,7 +1796,7 @@ mod tests {
         };
         assert_eq!(chosen.step, StepId::ImplementerCodexPlan);
         assert_eq!(chosen.model, MODEL_GPT_6_2_SOL);
-        assert_eq!(chosen.effort, ROLE_IMPLEMENTER_CODEX_EFFORT);
+        assert_eq!(chosen.effort, DEFAULT_EFFORT);
 
         let chosen = resolve(
             Role::Implementer,
@@ -1817,7 +1809,7 @@ mod tests {
         let RouteOutcome::Chosen(chosen) = chosen else {
             panic!("{chosen:?}")
         };
-        assert_eq!(chosen.effort, ROLE_IMPLEMENTER_CODEX_EFFORT);
+        assert_eq!(chosen.effort, ROLE_HARD_EFFORT);
 
         let chosen = resolve(
             Role::Reviewer,
@@ -1833,44 +1825,6 @@ mod tests {
         assert_eq!(chosen.step, StepId::ReviewerOpenAiApi);
         assert_eq!(chosen.model, MODEL_GPT_6_LUNA);
         assert_eq!(chosen.effort, ROLE_REVIEWER_LUNA_EFFORT);
-    }
-
-    #[test]
-    fn codex_implementer_effort_ignores_difficulty_but_sonnet_follows_it() {
-        let now = 1_000;
-        for (difficulty, sonnet_effort) in [
-            (Difficulty::Simple, ROLE_IMPLEMENTER_SIMPLE_EFFORT),
-            (Difficulty::Hard, ROLE_IMPLEMENTER_HARD_EFFORT),
-        ] {
-            let RouteOutcome::Chosen(codex) = resolve(
-                Role::Implementer,
-                difficulty,
-                &[],
-                &[],
-                ApiHeadroom::default(),
-                now,
-            ) else {
-                panic!()
-            };
-            assert_eq!(codex.step, StepId::ImplementerCodexPlan);
-            assert_eq!(codex.effort, ROLE_IMPLEMENTER_CODEX_EFFORT);
-
-            let RouteOutcome::Chosen(sonnet) = resolve_with(
-                Role::Implementer,
-                difficulty,
-                &[],
-                &[],
-                ApiHeadroom::default(),
-                now,
-                (|step| matches!(step, StepId::ImplementerClaude), true, true),
-            ) else {
-                panic!()
-            };
-            assert_eq!(sonnet.step, StepId::ImplementerClaude);
-            assert_eq!(sonnet.effort, sonnet_effort);
-        }
-        assert_eq!(ROLE_IMPLEMENTER_SIMPLE_EFFORT, "medium");
-        assert_eq!(ROLE_IMPLEMENTER_HARD_EFFORT, "high");
     }
 
     #[test]

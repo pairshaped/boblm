@@ -182,9 +182,9 @@ struct SpawnArgs {
     model: Option<String>,
     /// The model's effort. Omit when role is given.
     effort: Option<String>,
-    /// implementer, reviewer or planner. An alternative to model and effort.
+    /// Use planner for a top-level chat. Omit only for an explicit model and effort.
     role: Option<String>,
-    /// Required only for implementers. Default to simple. Use hard only for clearly complex concurrency, delivery, state machines, payments, auth, credentials, risky migrations or cross-module design.
+    /// Planner difficulty defaults to simple (medium effort). Use hard (high effort) for complex or high-risk work.
     difficulty: Option<String>,
     /// The project to create the chat in, from list_projects. Omit or null for your own project.
     project_id: Option<String>,
@@ -199,9 +199,9 @@ struct SpawnSubagentArgs {
     /// Required chat title, 1 to 200 characters.
     title: String,
     message: String,
-    /// implementer, reviewer or planner.
+    /// Use implementer for code, repairs and mechanical work, or reviewer for independent review.
     role: String,
-    /// Required only for implementers. Default to simple. Use hard only for clearly complex concurrency, delivery, state machines, payments, auth, credentials, risky migrations or cross-module design.
+    /// Implementer difficulty defaults to simple (medium effort). Use hard (high effort) for complex or high-risk work. Omit for reviewers.
     difficulty: Option<String>,
     /// Optional folder inside your project. Defaults to your working folder.
     working_directory: Option<String>,
@@ -389,6 +389,10 @@ async fn spawn_role(
                 .find(|session| session.id == id)
                 .ok_or("The spawned chat no longer exists. Start a new request with a fresh requestId.")?
         };
+        // Legacy receipts serialize the same arguments for both spawn tools.
+        if request.visible_root == crate::role_spawn::is_subagent(&session) {
+            return Err("That requestId was used with a different spawn tool. Retry with the original tool or use a fresh UUID for a new spawn.".into());
+        }
         let info = app.info(session).await.map_err(|error| error.to_string())?;
         let dispatch_failed =
             info.status.queue_held && info.status.queued > 0 && !info.status.running;
@@ -414,9 +418,13 @@ async fn spawn_role(
             .ok_or("Your own chat no longer exists. Reload the chat list and try again.")?
     };
     if crate::role_spawn::is_subagent(&caller_session) {
-        return Err(
-            "A subagent cannot spawn another subagent. Ask the root chat to start it.".into(),
-        );
+        return Err("A subagent cannot start another chat. Use message_parent to ask your parent to start it.".into());
+    }
+    if request.visible_root && request.role != boblm_tuning::Role::Planner {
+        return Err(format!("Only planners can start as top-level role chats. Call spawn_subagent with role {} instead.", request.role.as_str()));
+    }
+    if !request.visible_root && request.role == boblm_tuning::Role::Planner {
+        return Err("A planner needs a top-level chat. Call spawn_peer with role planner instead.".into());
     }
     let route = {
         let store = store.clone();
@@ -885,7 +893,7 @@ impl Peers {
         )
     }
     #[tool(
-        description = "Create a chat with a required title and accept its first work message immediately. Provider account caps count all open chats, including owner chats, and only stop agents from starting more. A role request falls through full providers; an explicit model request is refused when its provider is full. Archive finished chats to free slots. Give either model and effort explicitly, or role (implementer or planner) with difficulty only for an implementer. A reviewer is never a root chat: spawn_peer refuses role reviewer, so start reviewers with spawn_subagent. planner: only when the owner explicitly asks for a planner. For mechanical work, use an implementer or spawn_peer with an explicit model. Use reviewer for independent code review and implementer for implementation and repairs; use planner for planning and hard design questions. BobLM picks each role's model, effort and account from current plan usage. A role spawn is resolved once and stored on the receipt, so an identical retry never re-resolves. Role spawn_peer creates a visible root chat; use spawn_subagent for a hidden subagent. Supply a fresh requestId UUID; an identical explicit retry returns the same child and never replays held or uncertain input. The title is part of the retry identity, so a different title with the same requestId conflicts. accepted means persisted, not consumed. Inspect the returned session if dispatchFailed is true."
+        description = "Create a chat with a required title and accept its first work message immediately. Provider account caps count all open chats, including owner chats, and only stop agents from starting more. A role request falls through full providers; an explicit model request is refused when its provider is full. Archive finished chats to free slots. Use role planner for a new top-level chat with optional difficulty simple or hard. For a small Bean, use spawn_subagent with role implementer directly. Use an explicit model and effort only when requested instead of a role. BobLM picks each role's model, effort and account from current plan usage. A role spawn is resolved once and stored on the receipt, so an identical retry never re-resolves. Role spawn_peer creates a visible root chat; use spawn_subagent for a hidden subagent. Supply a fresh requestId UUID; an identical explicit retry returns the same child and never replays held or uncertain input. The title is part of the retry identity, so a different title with the same requestId conflicts. accepted means persisted, not consumed. Inspect the returned session if dispatchFailed is true."
     )]
     async fn spawn_peer(
         &self,
@@ -906,15 +914,6 @@ impl Peers {
                 }
                 boblm_protocol::client::check_chat_name(&args.title, false)?;
                 let (role, difficulty) = crate::role_spawn::parse_role(role, args.difficulty.as_deref())?;
-                if role == boblm_tuning::Role::Reviewer {
-                    // A subagent cannot start another, so spawn_subagent would be wrong advice for it.
-                    let caller_is_subagent = crate::role_spawn::is_subagent(&self.resolve(&caller).await?);
-                    return Err(if caller_is_subagent {
-                        "spawn_peer cannot start a reviewer, because a reviewer must be a hidden subagent and never a root chat. You are a subagent, and a subagent cannot start another. Use message_parent to ask your parent to start the reviewer."
-                    } else {
-                        "spawn_peer cannot start a reviewer, because a reviewer must be a hidden subagent and never a root chat. Call spawn_subagent with role reviewer instead."
-                    }.into());
-                }
                 let arguments = serde_json::to_string(&RoleSpawnArguments {
                     speed: args.speed.and_then(SpawnSpeed::tier),
                     request_id: &args.request_id,
@@ -944,8 +943,8 @@ impl Peers {
                 .await;
             }
             boblm_protocol::client::check_chat_name(&args.title, false)?;
-            let model = args.model.as_deref().ok_or("spawn_peer needs model and effort, or a role with difficulty for an implementer.")?;
-            let effort = args.effort.as_deref().ok_or("spawn_peer needs model and effort, or a role with difficulty for an implementer.")?;
+            let model = args.model.as_deref().ok_or("The chat needs a planner or an explicit model and effort. Give role planner or supply both model and effort.")?;
+            let effort = args.effort.as_deref().ok_or("The chat needs a planner or an explicit model and effort. Give role planner or supply both model and effort.")?;
             if args.difficulty.is_some() {
                 return Err("difficulty only applies with role. Remove it when giving model and effort.".into());
             }
@@ -996,7 +995,7 @@ impl Peers {
         }.await)
     }
     #[tool(
-        description = "Create a hidden role subagent under THIS chat with a required title, and accept its first work message. role is implementer, reviewer or planner; planner: only when the owner explicitly asks for a planner. Only implementers need difficulty simple or hard. For mechanical work, use an implementer or spawn_peer with an explicit model. Use reviewer for independent code review and implementer for implementation and repairs; use planner for planning and hard design questions. BobLM picks each role's model, effort and account from current plan usage and names them in the result, except for a reviewer. No subagent may spawn another subagent. Provider account caps count all open chats, including owner chats. They only stop agents from starting more peers or subagents. Reviewers have a per-provider-account open limit; archive finished reviewers. Archive finished chats to free slots. The result lists the parent's open subagents with idle times. After a runaway pause, inspect progress and decide whether to ping for a fresh round or archive; if unsure, ask the owner with ask before continuing. Supply a fresh requestId UUID; an identical retry returns the stored routing and never re-resolves. The title is part of the retry identity, so a different title with the same requestId conflicts."
+        description = "Create a hidden role subagent under THIS chat with a required title, and accept its first work message. Use role implementer for implementation, repairs and mechanical work, or reviewer for independent review. Only implementers take difficulty simple or hard. For a separate planner chat use spawn_peer. BobLM picks each role's model, effort and account from current plan usage and names them in the result, except for a reviewer. No subagent may spawn another subagent. Provider account caps count all open chats, including owner chats. They only stop agents from starting more peers or subagents. Reviewers have a per-provider-account open limit; archive finished reviewers. Archive finished chats to free slots. The result lists the parent's open subagents with idle times. After a runaway pause, inspect progress and decide whether to ping for a fresh round or archive; if unsure, ask the owner with ask before continuing. Supply a fresh requestId UUID; an identical retry returns the stored routing and never re-resolves. The title is part of the retry identity, so a different title with the same requestId conflicts."
     )]
     async fn spawn_subagent(
         &self,

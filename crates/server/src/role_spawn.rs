@@ -39,7 +39,7 @@ pub fn with_reply_trailer(content: &str, trailer: ReplyTrailer) -> String {
 
 pub fn parse_role(role: &str, difficulty: Option<&str>) -> Result<(Role, Difficulty), String> {
     if role.trim() == "grunt" {
-        return Err("The grunt role was retired. Use an implementer, or spawn_peer with an explicit model for mechanical work.".into());
+        return Err("The grunt role was retired. Call spawn_subagent with role implementer for mechanical work.".into());
     }
     let role = Role::parse(role.trim()).ok_or_else(|| {
         format!(
@@ -47,29 +47,19 @@ pub fn parse_role(role: &str, difficulty: Option<&str>) -> Result<(Role, Difficu
             boblm_protocol::client::shown(role)
         )
     })?;
-    match (
-        role,
-        difficulty.map(str::trim).filter(|value| !value.is_empty()),
-    ) {
-        (Role::Implementer, Some(value)) => {
-            let difficulty = Difficulty::parse(value).ok_or_else(|| {
-                format!(
-                    "difficulty must be simple or hard for an implementer; {} is not a difficulty.",
-                    boblm_protocol::client::shown(value)
-                )
-            })?;
-            Ok((role, difficulty))
-        }
-        (Role::Implementer, None) => Err(
-            "An implementer spawn needs a difficulty of simple or hard. Give one and try again."
-                .into(),
-        ),
-        (Role::Reviewer | Role::Planner, Some(_)) => Err(format!(
-            "A {} takes no difficulty. Omit difficulty; this role uses its fixed effort.",
-            role.label()
-        )),
-        (Role::Reviewer | Role::Planner, None) => Ok((role, Difficulty::Simple)),
+    let Some(value) = difficulty.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok((role, Difficulty::Simple));
+    };
+    if role == Role::Reviewer {
+        return Err("Reviewers use fixed effort. Omit difficulty and try again.".into());
     }
+    let difficulty = Difficulty::parse(value).ok_or_else(|| {
+        format!(
+            "The difficulty {} is invalid. Use simple or hard.",
+            boblm_protocol::client::shown(value)
+        )
+    })?;
+    Ok((role, difficulty))
 }
 
 /// The Codex plan and OpenAI API readings from stored account usage, as routing reads them.

@@ -1,19 +1,28 @@
 # 0043: Role-based subagents
 
-This supersedes ADR 0015's independent-child rule for role spawns and extends
-ADR 0036's drawer. A parent asks BobLM for an implementer, reviewer or planner and never
-chooses the model. BobLM resolves the role from a role table in the tuning crate
-and the account readings from ADR 0037. The result names the chosen model,
-effort, account, step and reason.
+The calling chat chooses a role and, where appropriate, a difficulty. BobLM
+selects the model and account from the tuning table and the readings in ADR 0037.
+The result names the chosen model, effort, account, step and reason for planners
+and implementers. Reviewer routing stays private for blind grading.
 
-A visible root chat can
-spawn subagents; a subagent cannot spawn another subagent. All open chats share provider caps across all roots. Native Claude Agent/Task and Codex multi-agent
-use are turned off for new provider launches.
+A root chat can start subagents (ADR 0036). A subagent cannot start another
+subagent. Provider caps apply across all roots. BobLM disables native Claude
+Agent/Task and Codex multi-agent tools on launch.
 
 ## Roles and efforts
 
-Planners take no difficulty and run at `ROLE_PLANNER_EFFORT` (high). Two plan steps
-rotate: Opus on a Claude plan, and GPT-6.3 Astra on the Codex plan (`planner-codex-plan`).
+Top-level chats are planners. The coordinator delegates a small, well-defined
+Bean to an implementer directly. A Bean that needs planning gets its own
+top-level planner to organize the work, assign implementation and repairs,
+commission independent reviews and own acceptance through authorized landing.
+
+Planners and implementers take optional `difficulty`. Omitted or `simple` uses
+`DEFAULT_EFFORT` (medium). Use `hard` for `ROLE_HARD_EFFORT` (high) on complex or
+high-risk work, including architecture, concurrency, delivery and state machines,
+payments, authentication, credentials and migrations. Choose independently for
+each assignment. Routine coordination stays at medium even when a child needs high.
+
+BobLM chooses between Opus on the Claude plan and Astra on the Codex plan.
 The planner takes the available step whose plan's weekly allowance resets first, by the
 same comparison as implementers (below). Ties and unknown or expired readings retain table
 order, which puts Opus first. The Claude step keeps the 2% cutoff and the
@@ -24,18 +33,10 @@ step and the earliest time a plan could take it: a weekly reset, a full Codex fi
 window passing or a quota mark expiring. The planner chain is also what a new owner chat
 suggests as its default model (ADR 0023).
 
-planner: only when the owner explicitly asks for a planner. Agents must not spawn
-one on their own initiative or because a workflow or skill says to plan. This is
-agent guidance, not a server check: BobLM cannot determine who requested it.
-
-
-Implementers take a difficulty of `simple` or `hard`. Default to `simple`. Use `hard` only when the task is clearly complex: concurrency, delivery
-or state-machine logic, payments, auth or credentials, risky migrations, or subtle
-cross-module design. Choose the available plan whose weekly allowance resets first,
-regardless of provider: Sol 6.2 on the Codex plan or Sonnet on a Claude plan. Sol 6.2 runs
-at high effort for either difficulty; Sonnet runs simple at medium and hard at high. Claude accounts retain their 2% cutoff and per-account caps (ADR
-0047). Compare Codex with the eligible account selected by Claude's reset-first
-selection. Known future resets sort before unknown or expired readings. Ties and
+Implementers use Sol on the Codex plan or Sonnet on a Claude plan, choosing
+the available plan whose weekly allowance resets first. Claude accounts retain
+their 2% cutoff and per-account caps (ADR 0047). Compare Codex with the eligible
+account selected by Claude's reset-first selection. Known future resets sort before unknown or expired readings. Ties and
 unknowns retain table order: Codex before Claude for implementers, and Claude A before B.
 Unavailable steps fall through to the next choice. The route reason reports the
 reset comparison and any availability rejection. While the
@@ -97,9 +98,8 @@ A reviewer spawn is refused when all six steps are unavailable, with one reason 
 Claude account type launch with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` (ADR 0051). Luna and
 DeepSeek reviewers do not.
 
-Implementers never route to Luna or DeepSeek (either provider); use `spawn_peer` with an explicit model for
-that. The step ids `implementer-codex-credits` and `implementer-deepseek` still parse so
-stored sessions and receipts stay readable; routing never produces them.
+Implementers never route to Luna or DeepSeek. BobLM can still read the step IDs
+`implementer-codex-credits` and `implementer-deepseek` in stored sessions and receipts.
 
 Every Claude plan step chooses independently among enabled accounts, draining
 the one whose weekly reset comes first until it has
@@ -108,10 +108,8 @@ has room, the role falls through to its next model step. Existing chats can
 hand off at a safe idle point (ADR 0047).
 
 The grunt role is retired. Both spawn tools refuse new grunt requests with a plain
-sentence directing callers to an implementer or `spawn_peer` with an explicit
-model for mechanical work. Stored sessions and receipts retain their role and
-remain readable. Reviewers do independent code review; implementers own
-implementation and repairs.
+sentence directing callers to an implementer subagent for mechanical work.
+Stored sessions and receipts retain their role and remain readable.
 
 `CODEX_PLAN_ROUTING_ENABLED` and `OPENAI_API_ROUTING_ENABLED` are documented
 tunables, both on. The first gates every Codex plan step (implementer, planner and reviewer); the second gates Luna API
@@ -210,10 +208,11 @@ smoothly by the hour rather than stepping by whole days.
 `spawn_subagent(role, difficulty, title, message, requestId, workingDirectory, speed)`
 creates a hidden subagent under the calling root. Its first message carries the
 subagent reply trailer, so the child knows its final reply reaches the parent
-automatically and `message_parent` is for mid-task questions only. `spawn_peer` accepts either
-explicit `model` and `effort` or `role` and `difficulty`; the role form creates a
-visible root chat. A reviewer is always a hidden subagent: `spawn_peer` refuses role
-`reviewer` with a sentence pointing to `spawn_subagent`. Both require a title of 1 to 200 characters, stored on the
+automatically and `message_parent` is for mid-task questions only. The subagent
+roles are `implementer` and `reviewer`. Use `spawn_peer` with role `planner` and optional
+difficulty for a visible root chat. BobLM chooses the model and launches the
+chat in one request. An explicit model and effort remain available as a manual
+override. Both require a title of 1 to 200 characters, stored on the
 child in the spawn transaction and included in the receipt identity. Plain
 `spawn_peer` creates an independent root. Both tools accept the optional
 `speed` argument defined in ADR 0015. Role routing chooses the model first.
@@ -221,7 +220,8 @@ If that model can't run at the requested speed, the spawn fails.
 
 The resolved model, effort, account, step and reason are written to the spawn
 receipt. An identical retry returns that stored choice and never re-resolves, even
-if readings changed. A conflicting reuse still fails. The result names the route
+if readings changed or the tool no longer accepts the role for new spawns. Switching spawn tools with the same request ID
+is a conflict. The result names the route
 and lists the caller's open subagents with idle time from their last stored event.
 
 A subagent cannot spawn another subagent. Provider caps count every unarchived
@@ -271,8 +271,8 @@ Role tools and configured routing steps are enabled.
 tools disallowed. Codex launches with the `multi_agent` and `multi_agent_v2`
 features off in the thread config and on the command line, and `ultra` is no
 longer offered as a Codex effort. The appended system prompt tells agents to
-start helpers with `spawn_subagent`, use role-routed `spawn_peer` for long-lived
-visible implementer work (never a reviewer), expect results as messages, reuse a subagent with `ping_peer`, and
+start helpers with `spawn_subagent`, use role-routed `spawn_peer` for
+visible planner chats, expect results as messages, reuse a subagent with `ping_peer`, and
 archive it with `archive_peer` when done. The native subagent history and wake
 code stays for chats started before the cutover.
 

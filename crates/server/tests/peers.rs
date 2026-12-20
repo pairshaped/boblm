@@ -1391,7 +1391,7 @@ async fn role_spawn_surface_follows_the_cutover_gate() {
         token,
         "caller",
         "spawn_peer",
-        serde_json::json!({"title":"Spawned chat","requestId":"00000000-0000-4000-8000-000000000302","message":"role root","role":"implementer","difficulty":"simple"}),
+        serde_json::json!({"title":"Spawned chat","requestId":"00000000-0000-4000-8000-000000000302","message":"role root","role":"planner","difficulty":"simple"}),
     )
     .await;
     assert_eq!(role_peer["result"]["isError"], true);
@@ -1459,13 +1459,10 @@ async fn role_subagents_resolve_once_refuse_nesting_and_enforce_the_limit() {
     );
     let router = app.router(Some(temp.path().into()));
     let first_id = "00000000-0000-4000-8000-000000000101";
-    let args = serde_json::json!({"title":"Spawned chat","requestId":first_id,"message":"implement this","role":"implementer","difficulty":"simple"});
+    let args = serde_json::json!({"title":"Spawned chat","requestId":first_id,"message":"implement this","role":"implementer"});
     let first = tool_value(&call(&router, token, "caller", "spawn_subagent", args.clone()).await);
     assert_eq!(first["routing"]["model"], boblm_tuning::MODEL_SONNET);
-    assert_eq!(
-        first["routing"]["effort"],
-        boblm_tuning::ROLE_IMPLEMENTER_SIMPLE_EFFORT
-    );
+    assert_eq!(first["routing"]["effort"], "medium");
     assert_eq!(first["routing"]["step"], "implementer-claude");
     assert_eq!(first["session"]["parentSessionId"], "caller");
     assert_eq!(first["session"]["rootSessionId"], "caller");
@@ -1783,7 +1780,7 @@ async fn role_spawn_peer_creates_a_visible_root_with_the_resolved_choice() {
     );
     let router = app.router(Some(temp.path().into()));
     let id = "00000000-0000-4000-8000-000000000201";
-    let args = serde_json::json!({"title":"Spawned chat","requestId":id,"message":"implement this","role":"implementer","difficulty":"hard"});
+    let args = serde_json::json!({"title":"Spawned chat","requestId":id,"message":"plan this","role":"planner","difficulty":"hard"});
     let mut fast = args.clone();
     fast["speed"] = serde_json::json!("ultrafast");
     fast["requestId"] = serde_json::json!("00000000-0000-4000-8000-000000000205");
@@ -1791,23 +1788,36 @@ async fn role_spawn_peer_creates_a_visible_root_with_the_resolved_choice() {
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     let spawned = tool_value(&call(&router, token, "caller", "spawn_peer", args.clone()).await);
     assert!(spawned["session"]["status"]["speed"].is_null());
-    assert_eq!(spawned["routing"]["model"], boblm_tuning::MODEL_SONNET);
-    assert_eq!(
-        spawned["routing"]["effort"],
-        boblm_tuning::ROLE_IMPLEMENTER_HARD_EFFORT
-    );
-    assert_eq!(spawned["routing"]["step"], "implementer-claude");
+    assert_eq!(spawned["routing"]["model"], boblm_tuning::MODEL_OPUS);
+    assert_eq!(spawned["routing"]["effort"], "high");
+    assert_eq!(spawned["routing"]["step"], "planner-claude");
     assert_eq!(spawned["session"]["name"], "Spawned chat");
     assert!(spawned["session"].get("parentSessionId").is_none());
     assert!(spawned["session"].get("rootSessionId").is_none());
-    assert_eq!(spawned["session"]["role"], "implementer");
+    assert_eq!(spawned["session"]["role"], "planner");
+    let child = tool_value(
+        &call(
+            &router,
+            token,
+            id,
+            "spawn_subagent",
+            serde_json::json!({
+                "title":"Implement", "requestId":"00000000-0000-4000-8000-000000000206",
+                "message":"Implement this", "role":"implementer", "difficulty":"simple"
+            }),
+        )
+        .await,
+    );
+    assert_eq!(child["session"]["parentSessionId"], id);
+    assert_eq!(child["routing"]["model"], boblm_tuning::MODEL_SONNET);
+    assert_eq!(child["routing"]["effort"], "medium");
     let mut different_title = args.clone();
     different_title["title"] = serde_json::json!("Different title");
     let conflict = call(&router, token, "caller", "spawn_peer", different_title).await;
     assert_eq!(conflict["result"]["isError"], true);
     let repeated = tool_value(&call(&router, token, "caller", "spawn_peer", args).await);
     assert_eq!(repeated["alreadyAccepted"], true);
-    assert_eq!(repeated["routing"]["model"], boblm_tuning::MODEL_SONNET);
+    assert_eq!(repeated["routing"]["model"], boblm_tuning::MODEL_OPUS);
 
     let both = call(
         &router,
@@ -2735,7 +2745,7 @@ async fn grunt_spawns_are_refused() {
             }
             let refused = call(&router, token, "caller", tool, invalid).await;
             assert_eq!(refused["result"]["isError"], true);
-            assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("The grunt role was retired. Use an implementer, or spawn_peer with an explicit model for mechanical work."));
+            assert!(refused["result"]["content"][0]["text"].as_str().unwrap().contains("The grunt role was retired. Call spawn_subagent with role implementer for mechanical work."));
         }
     }
     assert_eq!(store.reader().unwrap().sessions().unwrap().len(), 1);
@@ -2773,24 +2783,55 @@ async fn planner_spawn_routes_to_opus_without_difficulty() {
         &[boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A],
     );
     let router = app.router(Some(temp.path().into()));
-    for (tool, id) in [
-        ("spawn_subagent", "00000000-0000-4000-8000-000000000801"),
-        ("spawn_peer", "00000000-0000-4000-8000-000000000802"),
+    let existing = store.reader().unwrap().sessions().unwrap().len();
+    let args = serde_json::json!({"title":"Plan work","requestId":"00000000-0000-4000-8000-000000000802","message":"Plan this","role":"planner"});
+    for (tool, role, difficulty, advice) in [
+        ("spawn_subagent", "planner", "simple", "spawn_peer"),
+        ("spawn_peer", "implementer", "simple", "spawn_subagent"),
+        ("spawn_peer", "planner", "invalid", "simple"),
     ] {
-        let result = call(&router, "planner-test-token", "caller", tool,
-            serde_json::json!({"title":"Plan work","requestId":id,"message":"Plan this","role":"planner"})).await;
-        assert_eq!(result["result"]["isError"], false, "{result}");
-        let spawned = tool_value(&result);
-        assert_eq!(spawned["routing"]["model"], boblm_tuning::MODEL_OPUS);
-        assert_eq!(spawned["routing"]["effort"], "high");
-        assert_eq!(spawned["routing"]["account"], "claude-plan-a");
-        assert_eq!(spawned["routing"]["step"], "planner-claude");
-        assert_eq!(spawned["session"]["role"], "planner");
+        let mut invalid = args.clone();
+        invalid["role"] = role.into();
+        invalid["difficulty"] = difficulty.into();
+        let refused = call(&router, "planner-test-token", "caller", tool, invalid).await;
+        assert_eq!(refused["result"]["isError"], true, "{refused}");
+        assert!(
+            refused["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(advice),
+            "{refused}"
+        );
     }
+    assert_eq!(store.reader().unwrap().sessions().unwrap().len(), existing);
+    let result = call(
+        &router,
+        "planner-test-token",
+        "caller",
+        "spawn_peer",
+        args.clone(),
+    )
+    .await;
+    assert_eq!(result["result"]["isError"], false, "{result}");
+    let spawned = tool_value(&result);
+    assert_eq!(spawned["routing"]["model"], boblm_tuning::MODEL_OPUS);
+    assert_eq!(spawned["routing"]["effort"], "medium");
+    assert_eq!(spawned["routing"]["account"], "claude-plan-a");
+    assert_eq!(spawned["routing"]["step"], "planner-claude");
+    assert_eq!(spawned["session"]["role"], "planner");
+    let wrong_tool = call(
+        &router,
+        "planner-test-token",
+        "caller",
+        "spawn_subagent",
+        args,
+    )
+    .await;
+    assert_eq!(wrong_tool["result"]["isError"], true, "{wrong_tool}");
     store.record_event("caller", "agent_event",
         serde_json::json!({"type":"usage","weekly":{"usedPercent":100,"resetsAt":2_000_000_000}}),
         1_793_448_000_000_i64).unwrap();
-    let refused = call(&router, "planner-test-token", "caller", "spawn_subagent",
+    let refused = call(&router, "planner-test-token", "caller", "spawn_peer",
         serde_json::json!({"title":"Unavailable planner","requestId":"00000000-0000-4000-8000-000000000803","message":"Plan this","role":"planner"})).await;
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     let error = refused["result"]["content"][0]["text"].as_str().unwrap();
@@ -2869,7 +2910,7 @@ async fn spawn_peer_refuses_a_missing_or_non_directory_project() {
         for role in [false, true] {
             let mut args = serde_json::json!({"title":"Peer", "requestId":uuid::Uuid::new_v4().to_string(), "message":"work"});
             if role {
-                args["role"] = "implementer".into();
+                args["role"] = "planner".into();
                 args["difficulty"] = "simple".into();
             } else {
                 args["model"] = "sonnet".into();
@@ -3110,7 +3151,7 @@ async fn claude_spawns_choose_independently_of_a_parent_pinned_to_plan_b() {
         (
             "spawn_subagent",
             "d774da14-d160-4594-8615-6955d632fa4a",
-            serde_json::json!({"role":"planner"}),
+            serde_json::json!({"role":"implementer", "difficulty":"simple"}),
         ),
         (
             "spawn_peer",
@@ -3160,7 +3201,7 @@ async fn claude_spawns_choose_independently_of_a_parent_pinned_to_plan_b() {
         fresh["result"]["isError"], false,
         "Explicit Claude work stays available with one exhausted plan: {fresh}"
     );
-    let role = call(&router, "independent-test-token", "caller", "spawn_subagent", serde_json::json!({
+    let role = call(&router, "independent-test-token", "caller", "spawn_peer", serde_json::json!({
         "title":"Planner at the cutoff", "requestId":"9ec659d7-4af4-4fae-8bf1-9781e310565e", "message":"Plan work", "role":"planner"
     })).await;
     assert_eq!(
@@ -3174,7 +3215,7 @@ async fn claude_spawns_choose_independently_of_a_parent_pinned_to_plan_b() {
         ],
         &[boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A],
     );
-    let role = call(&router, "independent-test-token", "caller", "spawn_subagent", serde_json::json!({
+    let role = call(&router, "independent-test-token", "caller", "spawn_peer", serde_json::json!({
         "title":"Planner on B", "requestId":"4eb2fc93-eac7-49d3-bb21-1394f8a6a45b", "message":"Plan work", "role":"planner"
     })).await;
     assert_eq!(role["result"]["isError"], false, "{role}");
