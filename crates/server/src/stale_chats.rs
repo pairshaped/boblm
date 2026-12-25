@@ -65,7 +65,8 @@ impl App {
                     Ok(deleted) => result.deleted += usize::from(deleted),
                     Err(error) => eprintln!(
                         "The stale-chat check could not delete subagent {}: {error}. It will try again at the next run.",
-                        boblm_protocol::client::shown(&candidate.id)
+                        boblm_protocol::client::shown(&candidate.id),
+                        error = boblm_protocol::client::cause(&error)
                     ),
                 }
             } else {
@@ -91,7 +92,8 @@ impl App {
             Err(error) => {
                 eprintln!(
                     "The stale-chat check could not read chat {}: {error}. It will try again at the next run.",
-                    boblm_protocol::client::shown(id)
+                    boblm_protocol::client::shown(id),
+                    error = boblm_protocol::client::cause(&error)
                 );
                 false
             }

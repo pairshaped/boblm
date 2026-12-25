@@ -62,7 +62,8 @@ impl App {
                         LAST_LOGGED.store(now, Ordering::Relaxed);
                         eprintln!(
                             "Could not delete throwaway subagent {} left under an archived chat: {error}. It will be tried again.",
-                            boblm_protocol::client::shown(&id)
+                            boblm_protocol::client::shown(&id),
+                            error = boblm_protocol::client::cause(&error)
                         );
                     }
                 }
@@ -89,7 +90,8 @@ impl App {
                 Err(error) => {
                     eprintln!(
                         "Could not read subagent {} before archiving it: {error}. It will be checked again.",
-                        boblm_protocol::client::shown(&id)
+                        boblm_protocol::client::shown(&id),
+                        error = boblm_protocol::client::cause(&error)
                     );
                     continue;
                 }
@@ -135,7 +137,8 @@ impl App {
                 }
                 eprintln!(
                     "Could not archive idle subagent {}: {error}. It will be checked again.",
-                    boblm_protocol::client::shown(&id)
+                    boblm_protocol::client::shown(&id),
+                    error = boblm_protocol::client::cause(&error)
                 );
                 continue;
             }
@@ -174,7 +177,8 @@ impl App {
             if let Err(error) = crate::app::delete_chat(self, id.clone()).await {
                 eprintln!(
                     "Could not prune archived subagent {}: {error}. It will be checked again.",
-                    boblm_protocol::client::shown(&id)
+                    boblm_protocol::client::shown(&id),
+                    error = boblm_protocol::client::cause(&error)
                 );
                 continue;
             }

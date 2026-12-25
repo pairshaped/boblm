@@ -82,7 +82,8 @@ impl ApiError {
     /// A fault on the server. Says what it was doing and why it failed; the owner is the
     /// only reader, so the cause is included rather than hidden.
     pub(crate) fn internal_while(doing: &str, error: impl std::fmt::Display) -> Self {
-        eprintln!("server: could not {doing}: {error}");
+        let error = boblm_protocol::client::cause(error);
+        eprintln!("server: could not {doing}: {error}.");
         Self(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",
@@ -1348,7 +1349,8 @@ async fn delete_chat_inner(
                 .and_then(|released| released.map_err(ApiError::from))
             {
                 eprintln!(
-                    "A deletion that did not happen could not release its reservation: {error}. Handoffs and credential saves on the chat wait until it expires."
+                    "A deletion that did not happen could not release its reservation: {error}. Handoffs and credential saves on the chat wait until it expires.",
+                    error = boblm_protocol::client::cause(&error)
                 );
             }
         }
@@ -1403,12 +1405,23 @@ async fn delete_stale_reserved(
         && let Err(error) = session.handle().delete().await
     {
         eprintln!(
-            "session={session_id}: The chat was deleted after its agent stopped, but its runner did not confirm exit: {error}. Check its runner service."
+            "session={session_id}: The chat was deleted after its agent stopped, but its runner did not confirm exit: {error}. Check its runner service.",
+            error = boblm_protocol::client::cause(&error)
         );
     }
     Ok(())
 }
 
+/// Renew the deletion reservation on a chat and its subagents, repeating the refusal checks, so
+/// the mark cannot expire between the first check and the last stop.
+async fn renew_reservation(app: &App, session_id: &str) -> Result<(), ApiError> {
+    let store = app.store.clone();
+    let id = session_id.to_owned();
+    tokio::task::spawn_blocking(move || store.reserve_deletion(&id, crate::schedule::now_ms()))
+        .await
+        .map_err(ApiError::internal)?
+        .map_err(ApiError::from)
+}
 async fn delete_reserved_chats(
     app: &App,
     session_id: &str,
@@ -1417,9 +1430,11 @@ async fn delete_reserved_chats(
     runners: &mut BTreeMap<String, RunningSession>,
 ) -> Result<(), ApiError> {
     // Agent deletion commits its guards and cascade atomically. Keep the owner
-    // command sequence compatible with runners from earlier releases.
+    // command sequence compatible with runners from earlier releases. A long cascade must not
+    // outlive its reservation, so each stop renews it (and repeats the whole-set check) first.
     for subagent in subagents {
         if let Some(session) = runners.get(subagent) {
+            renew_reservation(app, session_id).await?;
             if agent.is_some() {
                 session.handle().prepare_delete().await?;
             } else {
@@ -1429,6 +1444,7 @@ async fn delete_reserved_chats(
         }
     }
     if let Some(session) = runners.get(session_id) {
+        renew_reservation(app, session_id).await?;
         if let Some(agent) = agent {
             session
                 .handle()
@@ -1443,7 +1459,8 @@ async fn delete_reserved_chats(
                 && let Err(error) = session.handle().delete().await
             {
                 eprintln!(
-                    "session={subagent}: The chat was deleted after its agent stopped, but its runner did not confirm exit: {error}. Check its runner service."
+                    "session={subagent}: The chat was deleted after its agent stopped, but its runner did not confirm exit: {error}. Check its runner service.",
+                    error = boblm_protocol::client::cause(&error)
                 );
             }
         }
@@ -1602,6 +1619,17 @@ mod tests {
         assert!(message.contains("fault on the server"), "{message}");
         assert!(
             !message.contains("ApiError(") && !message.contains("backtrace"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn wrapping_an_error_that_is_already_a_sentence_does_not_double_its_period() {
+        let inner = ApiError::invalid("That message ID was already used.");
+        let message = ApiError::internal_while("check the chat", inner).to_string();
+        assert!(!message.contains(".."), "{message}");
+        assert!(
+            message.contains("already used. This is a fault on the server"),
             "{message}"
         );
     }

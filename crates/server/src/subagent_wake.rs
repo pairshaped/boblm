@@ -306,7 +306,8 @@ pub(crate) async fn wake_parent(
                     Ok(false) => break,
                     Err(error) => {
                         eprintln!(
-                            "The subagent result could not be queued: {error}. The server will check its message receipt on the next pass."
+                            "The subagent result could not be queued: {error}. The server will check its message receipt on the next pass.",
+                            error = boblm_protocol::client::cause(&error)
                         );
                         break;
                     }

@@ -718,6 +718,14 @@ pub fn shown(value: &str) -> String {
     }
     format!("{text:?}")
 }
+/// An error's text for use inside a longer sentence ("could not X: {cause}. Do Y."). Errors are
+/// sentences that usually end in a period, so the wrapper would otherwise print two.
+pub fn cause(error: impl std::fmt::Display) -> String {
+    error
+        .to_string()
+        .trim_end_matches(['.', ' ', '\n'])
+        .to_owned()
+}
 fn check_uuid(what: &str, value: &str) -> Result<(), String> {
     if uuid_like(value) {
         Ok(())
@@ -1133,6 +1141,12 @@ pub struct ContractSchemas {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cause_loses_its_closing_period_so_the_wrapping_sentence_does_not_double_it() {
+        assert_eq!(super::cause("That ID was reused."), "That ID was reused");
+        assert_eq!(super::cause("No period"), "No period");
+        assert_eq!(super::cause("Trailing space. \n"), "Trailing space");
+    }
     use super::*;
     use serde_json::json;
     #[test]

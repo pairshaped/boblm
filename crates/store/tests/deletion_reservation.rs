@@ -94,6 +94,22 @@ fn a_reservation_that_was_never_released_expires() {
 }
 
 #[test]
+fn renewing_a_reservation_keeps_a_long_cascade_protected() {
+    let (_temp, store) = store();
+    subagent(&store, "child", false);
+    store.reserve_deletion("root", 1_000).unwrap();
+    store.reserve_deletion("root", 1_000 + TTL - 1).unwrap();
+    for id in ["root", "child"] {
+        assert!(
+            !store
+                .request_cross_handoff(id, &destination(), 1_000 + TTL + 1)
+                .unwrap(),
+            "{id} is still reserved after the first reservation would have expired"
+        );
+    }
+}
+
+#[test]
 fn a_credential_cannot_be_saved_while_the_chat_is_being_deleted() {
     let (_temp, store) = store();
     let keys = ["TOKEN".to_owned()];
@@ -170,6 +186,45 @@ fn a_deleted_throwaway_is_found_by_unique_prefix_within_the_callers_project() {
             .unwrap(),
         None,
         "another project's caller cannot see it"
+    );
+}
+
+#[test]
+fn a_receipt_without_a_project_is_found_by_its_full_id_only_and_an_empty_prefix_matches_nothing() {
+    let (_temp, store) = store();
+    store.create_session("elsewhere", "/other", 1).unwrap();
+    let id = "abcdef00-0000-4000-8000-000000000001";
+    subagent(&store, id, true);
+    store.delete_session(id).unwrap();
+    // A receipt written before receipts recorded their project.
+    rusqlite::Connection::open(store.path())
+        .unwrap()
+        .execute(
+            "UPDATE deleted_sessions SET project_id = NULL WHERE id = ?1",
+            [id],
+        )
+        .unwrap();
+    let reader = store.reader().unwrap();
+    assert_eq!(
+        reader
+            .deleted_throwaway_in_project(id, "elsewhere")
+            .unwrap(),
+        Some(id.into())
+    );
+    assert_eq!(
+        reader
+            .deleted_throwaway_in_project("abcdef", "root")
+            .unwrap(),
+        None,
+        "without a project, only the full ID is enough"
+    );
+    assert_eq!(
+        reader.deleted_throwaway_in_project("", "root").unwrap(),
+        None
+    );
+    assert_eq!(
+        reader.deleted_throwaway_in_project("  ", "root").unwrap(),
+        None
     );
 }
 

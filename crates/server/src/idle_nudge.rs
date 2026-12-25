@@ -138,7 +138,9 @@ impl App {
                 let uuid = &id;
                 self.deliver(&session, |handle| async move {
                     handle.send_automated(uuid, boblm_tuning::IDLE_NUDGE_TEXT).await
-                }).await.map_err(|error| format!("The idle nudge could not reach its runner: {error}. Its accepted message will keep the same ID."))?;
+                }).await.map_err(|error| format!("The idle nudge could not reach its runner: {error}. Its accepted message will keep the same ID.",
+    error = boblm_protocol::client::cause(&error)
+))?;
                 self.blocking("record the idle nudge's handoff", move |store| {
                     store.finish_idle_nudge(&session, seq, &id)
                 })

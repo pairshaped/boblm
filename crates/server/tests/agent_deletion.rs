@@ -300,6 +300,19 @@ async fn refused_agent_deletion_restores_the_root_and_releases_the_prepared_chil
         "{reply}"
     );
 
+    // The refusal cancelled the prepared child: it takes input again and its agent restarts. A
+    // runner left prepared would refuse the message as "being deleted".
+    let (status, reply) = command(
+        &router,
+        "sendMessage",
+        json!({"sessionId":CHILD, "messageId":uuid::Uuid::new_v4().to_string(), "content":"Carry on"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    tokio::time::timeout(DELETION_TEST_DEADLINE, shutdown.input.notified())
+        .await
+        .expect("the restored child should receive the new input");
+
     // Rename is refused by a prepared runner, even after its provider has stopped.
     for id in ["root", CHILD] {
         let (status, reply) = command(
@@ -310,6 +323,8 @@ async fn refused_agent_deletion_restores_the_root_and_releases_the_prepared_chil
         .await;
         assert_eq!(status, StatusCode::OK, "{reply}");
     }
+    // The restarted child's provider also pauses on shutdown.
+    shutdown.finish.notify_one();
     app.shutdown().await.unwrap();
 }
 

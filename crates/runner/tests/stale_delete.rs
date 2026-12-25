@@ -252,3 +252,27 @@ async fn a_delete_the_store_refuses_leaves_the_chat_taking_input() {
     );
     assert_eq!(delivered(&mut h).await, "still here");
 }
+
+#[tokio::test]
+async fn cancelling_a_deletion_that_made_input_uncertain_says_why_the_queue_stays_held() {
+    let mut h = harness().await;
+    let handle = h.runner.handle();
+    // The agent has the message but has not acknowledged it, so stopping it makes it uncertain.
+    assert!(
+        handle
+            .send_from_peer(SOME, "in flight", "peer")
+            .await
+            .unwrap()
+    );
+    assert_eq!(delivered(&mut h).await, "in flight");
+    handle.prepare_delete().await.unwrap();
+    handle.cancel_prepared_deletion().await.unwrap();
+    let status = handle.status().await.unwrap();
+    assert!(
+        status.queue_held,
+        "unconfirmed input is never sent again on its own"
+    );
+    let reason = status.held_reason.expect("the owner is told why");
+    assert!(reason.contains("deletion"), "{reason}");
+    assert!(reason.contains("Resume"), "{reason}");
+}

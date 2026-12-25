@@ -85,3 +85,9 @@ is delivered. Stale deletion uses a conditional prepare: the runner checks that 
 still stale before it stops anything, and refuses otherwise. That prepare is a new runner action,
 so older persistent runners cannot handle it; restart them before relying on stale deletion
 (ADR 0040).
+
+Each runner stop in a cascade first renews the reservation and repeats the whole-set check, so a
+long cascade cannot outlive the mark. If a cancelled deletion leaves input unconfirmed (the stop
+made a message uncertain), the queue stays held and says why in its held reason; BobLM does not
+send that message again on its own. Abandoning a prepared deletion by reopening the chat discards
+the saved hold state.

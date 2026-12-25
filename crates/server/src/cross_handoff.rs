@@ -231,14 +231,16 @@ impl App {
         for id in replacements {
             if let Err(error) = self.ensure_handoff_runner(&id).await {
                 eprintln!(
-                    "BobLM could not attach handoff replacement {id}: {error}. It will try again on the next scheduler tick."
+                    "BobLM could not attach handoff replacement {id}: {error}. It will try again on the next scheduler tick.",
+                    error = boblm_protocol::client::cause(&error)
                 );
             }
         }
         for id in sources {
             if let Err(error) = crate::app::delete_chat(self, id).await {
                 eprintln!(
-                    "BobLM could not delete an archived handoff source: {error}. It will try again on the next scheduler tick."
+                    "BobLM could not delete an archived handoff source: {error}. It will try again on the next scheduler tick.",
+                    error = boblm_protocol::client::cause(&error)
                 );
             }
         }

@@ -437,7 +437,8 @@ pub struct DeletedThrowawaysInProjectParams<'a> {
 
 const DELETED_THROWAWAYS_IN_PROJECT_SQL: &str = r"SELECT d.id FROM deleted_sessions d
 WHERE d.throwaway = 1 AND substr(d.id, 1, length(?1)) = ?1
- AND d.project_id = (SELECT project_id FROM sessions WHERE id = ?2)
+ AND (d.project_id = (SELECT project_id FROM sessions WHERE id = ?2)
+  OR (d.project_id IS NULL AND d.id = ?1))
 ORDER BY d.id";
 
 pub fn deleted_throwaways_in_project(

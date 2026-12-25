@@ -34,12 +34,16 @@ impl Reader {
     }
     /// The one deleted throwaway in the caller's project whose ID starts with `prefix`, for an
     /// archive request retried after the chat was deleted (ADR 0056). None when there is no
-    /// such chat or the prefix matches more than one.
+    /// such chat or the prefix matches more than one. A receipt written before it recorded a
+    /// project is found by its full ID alone. An empty prefix matches nothing.
     pub fn deleted_throwaway_in_project(
         &self,
         prefix: &str,
         caller: &str,
     ) -> Result<Option<String>> {
+        if prefix.trim().is_empty() {
+            return Ok(None);
+        }
         let mut found = sql::deleted_throwaways_in_project(
             &self.conn,
             sql::DeletedThrowawaysInProjectParams { prefix, caller },

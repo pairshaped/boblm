@@ -367,7 +367,8 @@ impl App {
                         Err(boblm_store::Error::Io(std::io::Error::other(error)))
                     }) {
                         eprintln!(
-                            "The subagent report was sent but its outbox row could not be marked delivered: {error}. The server will retry it with the same message ID."
+                            "The subagent report was sent but its outbox row could not be marked delivered: {error}. The server will retry it with the same message ID.",
+                            error = boblm_protocol::client::cause(&error)
                         );
                     }
                 }

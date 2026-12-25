@@ -265,7 +265,8 @@ impl App {
         if let Err(error) = handle.archive(true).await {
             let _ = reopen_if_archived(&handle).await;
             return Err(failed(format!(
-                "{name} could not be stopped for the move: {error}. It stays on {from}; check that its runner is running and try again."
+                "{name} could not be stopped for the move: {error}. It stays on {from}; check that its runner is running and try again.",
+                error = boblm_protocol::client::cause(&error)
             )));
         }
         let stopped = handle.status().await?;
@@ -289,7 +290,8 @@ impl App {
                     Ok(()) => String::new(),
                     Err(cause) =>
                         format!(" It could not be reopened ({cause}), so press Reopen on it."),
-                }
+                },
+                error = boblm_protocol::client::cause(&error)
             )));
         }
         let store = self.store.clone();
@@ -310,13 +312,15 @@ impl App {
             Err(error) => {
                 let _ = reopen_if_archived(&handle).await;
                 return Err(failed(format!(
-                    "The account switch could not be saved: {error}. {name} stays on {from}; try again."
+                    "The account switch could not be saved: {error}. {name} stays on {from}; try again.",
+                    error = boblm_protocol::client::cause(&error)
                 )));
             }
         }
         if let Err(cause) = reopen_if_archived(&handle).await {
             return Err(failed(format!(
-                "{name} now runs on {to}, but it could not be reopened: {cause}. Press Reopen on it; its next message resumes the same conversation on {to}."
+                "{name} now runs on {to}, but it could not be reopened: {cause}. Press Reopen on it; its next message resumes the same conversation on {to}.",
+                cause = boblm_protocol::client::cause(&cause)
             )));
         }
         Ok(MoveClaudeAccountReply {

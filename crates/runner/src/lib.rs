@@ -857,7 +857,13 @@ impl Actor {
                         command.action,
                         Action::PrepareDelete | Action::PrepareDeleteIfStale(_)
                     );
-                    deletion_prepared = None;
+                    if deletion_prepared.take().is_some()
+                        && matches!(command.action, Action::Archive(false) | Action::Shutdown)
+                    {
+                        // The preparation is abandoned, not cancelled: the saved hold flags
+                        // belong to a deletion that is no longer pending.
+                        self.hold_before_delete = None;
+                    }
                     let shutdown = matches!(command.action, Action::Shutdown);
                     let deleting = matches!(
                         command.action,
@@ -2411,7 +2417,16 @@ impl Actor {
             .messages
             .values()
             .any(|message| message.delivery_state == "uncertain");
-        if !uncertain {
+        if uncertain {
+            // The owner sees why the queue is held: delivery of that input was never confirmed,
+            // and BobLM will not send it again on its own.
+            self.hold_reason = Some(
+                "A deletion of this chat was refused after its agent had been stopped, so a message that may or may not have reached the agent is unconfirmed. Press Resume to continue; BobLM will not send that message again, so resend it if it was lost."
+                    .chars()
+                    .take(boblm_tuning::MAX_HELD_REASON_CHARS)
+                    .collect(),
+            );
+        } else {
             self.held = before.held;
             self.hold_reason = before.hold_reason;
             self.disconnect_hold = before.disconnect_hold;

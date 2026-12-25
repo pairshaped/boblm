@@ -93,5 +93,6 @@ SELECT COUNT(*) FROM sessions WHERE id = @id AND deletion_reserved_at > CAST(@af
 -- func: deleted_throwaways_in_project
 SELECT d.id FROM deleted_sessions d
 WHERE d.throwaway = 1 AND substr(d.id, 1, length(@prefix)) = @prefix
- AND d.project_id = (SELECT project_id FROM sessions WHERE id = @caller)
+ AND (d.project_id = (SELECT project_id FROM sessions WHERE id = @caller)
+  OR (d.project_id IS NULL AND d.id = @prefix))
 ORDER BY d.id;

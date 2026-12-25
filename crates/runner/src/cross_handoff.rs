@@ -65,7 +65,8 @@ impl Actor {
                 Ok(None) => false,
                 Err(error) => {
                     eprintln!(
-                        "BobLM could not check handoff availability for {id}: {error}. It will check again on the next usage poll."
+                        "BobLM could not check handoff availability for {id}: {error}. It will check again on the next usage poll.",
+                        error = boblm_protocol::client::cause(&error)
                     );
                     false
                 }
