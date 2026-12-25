@@ -37,6 +37,7 @@ export type ExpiryReason = "idle_nudge_disabled";
 export type HandedOffEvent = { readonly "replacementSessionId": string; };
 export type IdleNudgeChangedEvent = { readonly "enabled": boolean; };
 export type JobSnapshot = { readonly "available": boolean; readonly "tasks": ReadonlyArray<BackgroundJob>; };
+export type KeepChat = { readonly "kept": boolean; readonly "sessionId": string; };
 export type ListAccountUsage = Readonly<Record<string, never>>;
 export type ListDirectories = { readonly "path"?: string | null; };
 export type ListQuestions = Readonly<Record<string, never>>;
@@ -57,6 +58,7 @@ export type RenameSession = { readonly "name": string; readonly "sessionId": str
 export type ReorderChats = { readonly "projectId": string; readonly "sessionIds": ReadonlyArray<string>; };
 export type ReorderProjects = { readonly "projectIds": ReadonlyArray<string>; };
 export type RetryMessage = { readonly "messageId": string; readonly "sessionId": string; };
+export type ReviewChangedEvent = { readonly "kept": boolean; readonly "reviewFlagged": boolean; };
 export type Role = "user" | "assistant" | "system";
 export type SecretReply = { readonly "message": string; readonly "status": string; };
 export type SecretRequestedEvent = { readonly "expires_at": number; readonly "file": string; readonly "key": ReadonlyArray<string>; readonly "request_id": string; };
@@ -65,8 +67,8 @@ export type SendMessage = { readonly "attachments"?: ReadonlyArray<string>; read
 export type SendMessageResponse = { readonly "accepted": boolean; readonly "messageId": string; readonly "status": SessionStatus; };
 export type Sequence = number;
 export type SessionCreatedEvent = { readonly "handoff_source_id"?: string | null; readonly "id": string; readonly "parent_session_id"?: string | null; readonly "role"?: string | null; readonly "root_session_id"?: string | null; readonly "working_directory": string; };
-export type SessionInfo = { readonly "agent": Agent; readonly "agentSessionId"?: string | null; readonly "createdAt": number; readonly "idleNudgeEnabled"?: boolean | null; readonly "name": string; readonly "parentSessionId"?: string | null; readonly "projectId": string; readonly "role"?: string | null; readonly "rootSessionId"?: string | null; readonly "sessionId": string; readonly "status": SessionStatus; readonly "subagents"?: (SubagentSummary | null); readonly "throwaway"?: boolean; readonly "workingDirectory": string; };
-export type SessionListEvent = ({ readonly "createdAt": number; readonly "kind": "deleted"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "created"; readonly "payload": SessionCreatedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "renamed"; readonly "payload": SessionRenamedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "archived"; readonly "payload": ArchiveChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "idle_nudge_changed"; readonly "payload": IdleNudgeChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "state_summary"; readonly "payload": SessionStatus; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "questions_changed"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "subagents_changed"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; });
+export type SessionInfo = { readonly "agent": Agent; readonly "agentSessionId"?: string | null; readonly "createdAt": number; readonly "idleNudgeEnabled"?: boolean | null; readonly "kept"?: boolean; readonly "name": string; readonly "parentSessionId"?: string | null; readonly "projectId": string; readonly "reviewFlagged"?: boolean; readonly "role"?: string | null; readonly "rootSessionId"?: string | null; readonly "sessionId": string; readonly "status": SessionStatus; readonly "subagents"?: (SubagentSummary | null); readonly "throwaway"?: boolean; readonly "workingDirectory": string; };
+export type SessionListEvent = ({ readonly "createdAt": number; readonly "kind": "deleted"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "created"; readonly "payload": SessionCreatedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "renamed"; readonly "payload": SessionRenamedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "archived"; readonly "payload": ArchiveChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "idle_nudge_changed"; readonly "payload": IdleNudgeChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "review_changed"; readonly "payload": ReviewChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "state_summary"; readonly "payload": SessionStatus; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "questions_changed"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "subagents_changed"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; });
 export type SessionRef = { readonly "sessionId": string; };
 export type SessionRenamedEvent = { readonly "name": string; };
 export type SessionStatus = { readonly "accountKey"?: string | null; readonly "accountUsage"?: (AccountUsage | null); readonly "archived": boolean; readonly "dispatching": number; readonly "effort"?: string | null; readonly "heldReason"?: string | null; readonly "jobs"?: (JobSnapshot | null); readonly "model": string; readonly "promptSuggestion"?: string | null; readonly "queueHeld": boolean; readonly "queued": number; readonly "rejected": number; readonly "running": boolean; readonly "selectionPending": boolean; readonly "speed"?: string | null; readonly "stopping": boolean; readonly "turnActive": boolean; readonly "uncertain": number; readonly "usage"?: (UsageSnapshot | null); };
@@ -872,6 +874,27 @@ export const contractSchema = {
       ],
       "type": "object"
     },
+    "KeepChat": {
+      "additionalProperties": false,
+      "description": "The owner's Keep or Unkeep of a top-level chat (ADR 0057).",
+      "properties": {
+        "kept": {
+          "description": "True keeps the chat, which clears its review flag and exempts it from future flagging;\nfalse lets the stale-chat check flag it again.",
+          "type": "boolean"
+        },
+        "sessionId": {
+          "maxLength": 128,
+          "minLength": 1,
+          "pattern": "\\S",
+          "type": "string"
+        }
+      },
+      "required": [
+        "sessionId",
+        "kept"
+      ],
+      "type": "object"
+    },
     "ListAccountUsage": {
       "additionalProperties": false,
       "type": "object"
@@ -1326,6 +1349,22 @@ export const contractSchema = {
       ],
       "type": "object"
     },
+    "ReviewChangedEvent": {
+      "additionalProperties": false,
+      "properties": {
+        "kept": {
+          "type": "boolean"
+        },
+        "reviewFlagged": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "reviewFlagged",
+        "kept"
+      ],
+      "type": "object"
+    },
     "Role": {
       "enum": [
         "user",
@@ -1520,6 +1559,10 @@ export const contractSchema = {
             "null"
           ]
         },
+        "kept": {
+          "description": "The owner kept this top-level chat, so the stale-chat check never flags it again.",
+          "type": "boolean"
+        },
         "name": {
           "type": "string"
         },
@@ -1531,6 +1574,10 @@ export const contractSchema = {
         },
         "projectId": {
           "type": "string"
+        },
+        "reviewFlagged": {
+          "description": "The stale-chat check flagged this top-level chat for the owner to Keep or delete.",
+          "type": "boolean"
         },
         "role": {
           "type": [
@@ -1715,6 +1762,37 @@ export const contractSchema = {
             },
             "payload": {
               "$ref": "#/$defs/IdleNudgeChangedEvent"
+            },
+            "seq": {
+              "$ref": "#/$defs/Sequence"
+            },
+            "sessionId": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "sessionId",
+            "seq",
+            "createdAt",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "The stale-chat check flagged a chat, or the owner kept it, or activity cleared the flag.",
+          "properties": {
+            "createdAt": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "kind": {
+              "const": "review_changed",
+              "type": "string"
+            },
+            "payload": {
+              "$ref": "#/$defs/ReviewChangedEvent"
             },
             "seq": {
               "$ref": "#/$defs/Sequence"
@@ -2892,6 +2970,9 @@ export const contractSchema = {
     "event_page": {
       "$ref": "#/$defs/EventPage"
     },
+    "keep_chat": {
+      "$ref": "#/$defs/KeepChat"
+    },
     "list_directories": {
       "$ref": "#/$defs/ListDirectories"
     },
@@ -2979,6 +3060,7 @@ export const contractSchema = {
     "empty",
     "session_ref",
     "set_idle_nudge",
+    "keep_chat",
     "subagent_history",
     "subagent_history_page",
     "create_session",
@@ -3034,6 +3116,7 @@ export function parseAttachmentInfo(value: unknown): AttachmentInfo { return dec
 export function parseRetryMessage(value: unknown): RetryMessage { return decode(contractSchema, "RetryMessage", value) as RetryMessage; }
 export function parseSetModel(value: unknown): SetModel { return decode(contractSchema, "SetModel", value) as SetModel; }
 export function parseSetIdleNudge(value: unknown): SetIdleNudge { return decode(contractSchema, "SetIdleNudge", value) as SetIdleNudge; }
+export function parseKeepChat(value: unknown): KeepChat { return decode(contractSchema, "KeepChat", value) as KeepChat; }
 export function parseMoveClaudeAccount(value: unknown): MoveClaudeAccount { return decode(contractSchema, "MoveClaudeAccount", value) as MoveClaudeAccount; }
 export function parseMoveClaudeAccountReply(value: unknown): MoveClaudeAccountReply { return decode(contractSchema, "MoveClaudeAccountReply", value) as MoveClaudeAccountReply; }
 export function parseAddProject(value: unknown): AddProject { return decode(contractSchema, "AddProject", value) as AddProject; }

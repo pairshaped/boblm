@@ -186,6 +186,21 @@ impl CommandBody for SetIdleNudge {
         check_session(&self.session_id)
     }
 }
+/// The owner's Keep or Unkeep of a top-level chat (ADR 0057).
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct KeepChat {
+    #[schemars(length(min = 1, max = boblm_tuning::MAX_SESSION_ID_CHARS), regex(pattern = "\\S"))]
+    pub session_id: String,
+    /// True keeps the chat, which clears its review flag and exempts it from future flagging;
+    /// false lets the stale-chat check flag it again.
+    pub kept: bool,
+}
+impl CommandBody for KeepChat {
+    fn validate(&self) -> Result<(), String> {
+        check_session(&self.session_id)
+    }
+}
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct CreateSession {
@@ -799,6 +814,12 @@ pub struct SessionInfo {
     /// Deleted instead of archived; the list marks it so the owner knows it will disappear.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub throwaway: bool,
+    /// The stale-chat check flagged this top-level chat for the owner to Keep or delete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub review_flagged: bool,
+    /// The owner kept this top-level chat, so the stale-chat check never flags it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub kept: bool,
     pub created_at: i64,
     pub status: SessionStatus,
 }
@@ -974,6 +995,12 @@ pub struct IdleNudgeChangedEvent {
     pub enabled: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ReviewChangedEvent {
+    pub review_flagged: bool,
+    pub kept: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(
     tag = "kind",
     rename_all = "snake_case",
@@ -1011,6 +1038,13 @@ pub enum SessionListEvent {
         created_at: i64,
         payload: IdleNudgeChangedEvent,
     },
+    /// The stale-chat check flagged a chat, or the owner kept it, or activity cleared the flag.
+    ReviewChanged {
+        session_id: String,
+        seq: Sequence,
+        created_at: i64,
+        payload: ReviewChangedEvent,
+    },
     StateSummary {
         session_id: String,
         seq: Sequence,
@@ -1040,6 +1074,7 @@ impl SessionListEvent {
             | Self::Renamed { seq, .. }
             | Self::Archived { seq, .. }
             | Self::IdleNudgeChanged { seq, .. }
+            | Self::ReviewChanged { seq, .. }
             | Self::StateSummary { seq, .. }
             | Self::QuestionsChanged { seq, .. }
             | Self::SubagentsChanged { seq, .. } => *seq,
@@ -1053,6 +1088,7 @@ pub struct ContractSchemas {
     empty: Empty,
     session_ref: SessionRef,
     set_idle_nudge: SetIdleNudge,
+    keep_chat: KeepChat,
     subagent_history: SubagentHistory,
     subagent_history_page: SubagentHistoryPage,
     create_session: CreateSession,

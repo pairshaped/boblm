@@ -104,6 +104,13 @@
     }
   },
   {
+    "type": "KeepChat",
+    "value": {
+      "kept": true,
+      "sessionId": "s"
+    }
+  },
+  {
     "type": "MoveClaudeAccount",
     "value": {
       "accountKey": "claude-plan-a",
@@ -324,6 +331,7 @@
           "idleNudgeEnabled": true,
           "name": "Fixture session",
           "projectId": "20000000-0000-4000-8000-000000000001",
+          "reviewFlagged": true,
           "sessionId": "s",
           "status": {
             "accountKey": "claude-plan-a",
@@ -381,6 +389,7 @@
       "idleNudgeEnabled": true,
       "name": "Fixture session",
       "projectId": "20000000-0000-4000-8000-000000000001",
+      "reviewFlagged": true,
       "sessionId": "s",
       "status": {
         "accountKey": "claude-plan-a",
@@ -653,6 +662,19 @@
       "kind": "idle_nudge_changed",
       "payload": {
         "enabled": false
+      },
+      "seq": 1,
+      "sessionId": "s"
+    }
+  },
+  {
+    "type": "SessionListEvent",
+    "value": {
+      "createdAt": 1,
+      "kind": "review_changed",
+      "payload": {
+        "kept": false,
+        "reviewFlagged": true
       },
       "seq": 1,
       "sessionId": "s"

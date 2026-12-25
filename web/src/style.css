@@ -200,6 +200,14 @@ small {
   font-size: var(--font-size-tiny);
   color: var(--color-muted);
 }
+.archive-count.review {
+  color: var(--color-text);
+  font-weight: 600;
+}
+.header-text {
+  padding: 6px 10px;
+  font-size: var(--font-size-small, inherit);
+}
 .archive-count.full {
   color: var(--color-error-text);
   font-weight: 700;

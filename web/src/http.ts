@@ -45,6 +45,7 @@ export function parseCommandReply(name: string, value: unknown): unknown {
     name === "subscribePush" ||
     name === "unsubscribePush" ||
     name === "setIdleNudge" ||
+    name === "keepChat" ||
     name === "deleteSession" ||
     name === "removeProject" ||
     name === "reorderProjects" ||

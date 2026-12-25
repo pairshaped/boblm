@@ -26,6 +26,8 @@ mod schedules;
 mod secrets;
 mod session_list;
 mod sessions;
+mod stale_chats;
+pub use stale_chats::StaleCandidate;
 mod subagent_reports;
 mod subagent_rounds;
 mod usage_report;

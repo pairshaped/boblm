@@ -459,6 +459,8 @@ mod tests {
             speed: None,
             applied_speed: None,
             throwaway: false,
+            review_flagged: false,
+            kept: false,
             project_id: Some("p".into()),
             agent: agent.into(),
             account_id: None,

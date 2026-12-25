@@ -376,6 +376,7 @@ export type Msg =
   | { type: "command"; name: string }
   | { type: "commandOn"; name: string; sessionId: string }
   | { type: "setIdleNudge"; sessionId: string; enabled: boolean }
+  | { type: "keepChat"; sessionId: string; kept: boolean }
   | {
       type: "choice";
       model?: string;
@@ -2483,6 +2484,17 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
           ),
         ],
       ];
+    case "keepChat":
+      return [
+        { ...model, error: "" },
+        [
+          request(
+            "keepChat",
+            { sessionId: msg.sessionId, kept: msg.kept },
+            msg.sessionId,
+          ),
+        ],
+      ];
     case "choice": {
       const session = model.sessions.find((s) => s.sessionId === model.active);
       if (!session) return [model, []];
@@ -2611,6 +2623,19 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
       }
       if (msg.name === "deleteSession" && msg.outcome.kind === "replied")
         return forgetChat(model, msg.sessionId);
+      if (msg.name === "keepChat") {
+        if (msg.outcome.kind === "replied") return [model, []];
+        return [
+          {
+            ...model,
+            error:
+              msg.outcome.kind === "rejected"
+                ? msg.outcome.error.message
+                : "The server’s reply about keeping this chat was lost. Check the chat before trying again.",
+          },
+          [listRequest(model)],
+        ];
+      }
       if (msg.name === "setIdleNudge") {
         if (msg.outcome.kind === "replied") return [model, []];
         return [
@@ -3084,6 +3109,32 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
       }
       if (e.kind === "questions_changed")
         return step(next, { type: "reloadQuestions" });
+      if (e.kind === "review_changed") {
+        const sessions = model.sessions.map((s) => {
+          if (s.sessionId !== e.sessionId) return s;
+          const { reviewFlagged, kept, ...rest } = s;
+          void reviewFlagged;
+          void kept;
+          return {
+            ...rest,
+            ...(e.payload.reviewFlagged ? { reviewFlagged: true } : {}),
+            ...(e.payload.kept ? { kept: true } : {}),
+          };
+        });
+        return [
+          { ...next, sessions },
+          [
+            {
+              type: "persistList",
+              list: {
+                sessions,
+                projects: model.projects,
+                models: model.models,
+              },
+            },
+          ],
+        ];
+      }
       if (e.kind === "idle_nudge_changed") {
         const sessions = model.sessions.map((s) =>
           s.sessionId === e.sessionId
@@ -3616,6 +3667,23 @@ export function deleteConfirmation(chat: {
   active: boolean;
 }): string {
   return `Delete “${chat.name}”? ${chat.active ? "This chat is not archived, so if it is running it will be stopped. " : ""}Its BobLM history, schedules, and uploaded files will be permanently removed, along with any subagents. Project files and the agent's own transcript will remain.`;
+}
+
+/** How many chats the stale-chat check flagged for the owner (ADR 0057). */
+export function reviewCountLine(model: Model): VNode | null {
+  const count = model.sessions.filter(
+    (s) => s.reviewFlagged && rootChat(s),
+  ).length;
+  if (!count) return null;
+  return h(
+    "p",
+    {
+      class: "archive-count review",
+      title:
+        "These chats have been idle or archived for a week. Open each to keep or delete it.",
+    },
+    `${count} to review`,
+  );
 }
 
 /** The archived-chat count against the server's cap (ADR 0055), shown once any chat is archived. */
@@ -4561,10 +4629,18 @@ export function view(model: Model): VNode<Model> {
                         : "",
                       alerts ? "!" : "",
                       s.throwaway ? "throwaway" : "",
+                      s.reviewFlagged ? "review" : "",
+                      s.kept ? "kept" : "",
                     ].filter(Boolean);
                     const statusTitle = [
                       s.throwaway
                         ? "Throwaway chat: it is deleted instead of archived"
+                        : "",
+                      s.reviewFlagged
+                        ? "This chat has been idle or archived for a week. Open it to keep or delete it."
+                        : "",
+                      s.kept
+                        ? "You kept this chat, so it is never flagged for review."
                         : "",
                       !s.status.archived && s.status.queued
                         ? `${s.status.queued} ${queueWord(s.status)} message${s.status.queued === 1 ? "" : "s"}`
@@ -4704,6 +4780,7 @@ export function view(model: Model): VNode<Model> {
           );
         }),
       ),
+      reviewCountLine(model),
       archivedCountLine(model),
     ),
     h(
@@ -4820,6 +4897,24 @@ export function view(model: Model): VNode<Model> {
                 }),
               },
               chatActionIcon(session.status.archived ? "reopen" : "archive"),
+            )
+          : null,
+        session && rootChat(session) && (session.reviewFlagged || session.kept)
+          ? h(
+              "button",
+              {
+                type: "button",
+                class: "header-icon header-text",
+                title: session.kept
+                  ? "Unkeep: let the weekly check flag this chat again"
+                  : "Keep: stop flagging this chat for review",
+                onClick: on.clicked({
+                  type: "keepChat",
+                  sessionId: session.sessionId,
+                  kept: !session.kept,
+                }),
+              },
+              session.kept ? "Unkeep" : "Keep",
             )
           : null,
         session

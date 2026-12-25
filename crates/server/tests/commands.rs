@@ -1513,3 +1513,49 @@ async fn archiving_a_throwaway_chat_deletes_it_and_a_normal_chat_still_archives(
     assert_eq!(ids, [("normal", serde_json::json!(true))], "{list}");
     app.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn keep_chat_marks_a_chat_kept_idempotently_and_unkeep_reverses_it() {
+    let (temp, app, router) = app().await;
+    command(
+        &router,
+        "addProject",
+        serde_json::json!({"projectId":P1,"path":temp.path()}),
+    )
+    .await;
+    let (status, reply) = command(
+        &router,
+        "createSession",
+        serde_json::json!({"sessionId":"keeper","projectId":P1,"model":"sonnet","effort":null}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let kept = |list: &serde_json::Value| list["sessions"][0]["kept"] == true;
+    for _ in 0..2 {
+        let (status, reply) = command(
+            &router,
+            "keepChat",
+            serde_json::json!({"sessionId":"keeper","kept":true}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "a retry is not an error: {reply}");
+    }
+    let (_, list) = command(&router, "listSessions", serde_json::json!({})).await;
+    assert!(kept(&list), "{list}");
+    command(
+        &router,
+        "keepChat",
+        serde_json::json!({"sessionId":"keeper","kept":false}),
+    )
+    .await;
+    let (_, list) = command(&router, "listSessions", serde_json::json!({})).await;
+    assert!(!kept(&list), "{list}");
+    let (status, reply) = command(
+        &router,
+        "keepChat",
+        serde_json::json!({"sessionId":"missing","kept":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{reply}");
+    app.shutdown().await.unwrap();
+}

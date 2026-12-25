@@ -1,0 +1,49 @@
+# 0057: Stale-chat check
+
+Chats pile up. Subagents that finished their work linger, and the owner's own chats go quiet
+without anyone deciding they are done. A daily check deletes stale subagents and asks the owner
+about stale top-level chats. It never deletes a top-level chat on its own.
+
+## Schedule
+
+The scheduler tick runs the check when `STALE_CHAT_CHECK_INTERVAL` (24 hours) has passed since
+the durable last-run time in `stale_chat_check`, or when it has never run, which is the first
+tick after a deploy. There is no clock time or time zone. `Store::claim_stale_check` tests the
+interval and records the run in one transaction, before any work starts, so a second tick or a
+restart cannot run the check twice. A chat the run could not handle waits for the next run.
+
+## What counts as stale
+
+A chat's last activity is its newest stored event, or its creation time when it has none.
+Archiving and reopening are events, so an archived chat is stale a set time after it was
+archived. A handoff source (ADR 0054) is never a candidate: its own lifecycle deletes it.
+
+A chat with an unanswered owner question is skipped. An unarchived chat must also be quiet:
+no turn running, nothing queued, dispatching or uncertain, and no running job. A chat with a
+pending subagent report is not exempt.
+
+## Subagents are deleted
+
+A subagent whose last activity is at least `STALE_SUBAGENT_AGE` (48 hours) old, archived or
+idle, is deleted through the ordinary delete path (ADR 0030), which stops its agent and jobs
+first. There is no confirmation and no Keep. A parent that reuses a subagent with `ping_peer`
+inside the window refreshes its last activity, so it survives. The system prompt tells agents
+about the 48 hours.
+
+## Top-level chats are flagged
+
+A top-level chat that is not kept and whose last activity is at least `STALE_CHAT_AGE` (7 days)
+old gets `sessions.review_flagged`. The owner sees a "review" mark in the sidebar, a
+"N to review" count under the project list, and Keep and Delete in the chat header. Delete
+asks for the usual confirmation (ADR 0030).
+
+Keep (`keepChat` with `kept: true`) is permanent. It sets `sessions.kept`, clears the flag, and
+exempts the chat from every later check until the owner presses Unkeep (`kept: false`), after
+which the check may flag it again. Keep and Unkeep apply to top-level chats only; a subagent is
+refused with a sentence. Kept chats still count toward `ARCHIVED_CHAT_LIMIT` (ADR 0055).
+
+New activity in a chat, or reopening it, clears its flag in the transaction that records the
+event. Agents cannot keep a chat or clear a flag: there is no MCP tool for it.
+
+Each change to a chat's flag or Keep is a `review_changed` event on the session-list stream,
+so every browser updates without reloading the list.

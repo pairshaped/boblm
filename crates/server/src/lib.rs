@@ -33,6 +33,7 @@ mod browser_reload;
 
 mod subagent_history;
 
+mod stale_chats;
 mod subagent_lifetime;
 
 mod subagent_report;

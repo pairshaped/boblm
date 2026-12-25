@@ -8,8 +8,12 @@ fn millis(duration: std::time::Duration) -> i64 {
 }
 
 fn quiet(status: &boblm_runner::Status) -> bool {
-    !status.archived
-        && !status.turn_active
+    !status.archived && idle(status)
+}
+
+/// Nothing is running, queued or waiting on a job.
+pub(crate) fn idle(status: &boblm_runner::Status) -> bool {
+    !status.turn_active
         && !status.stopping
         && status.queued == 0
         && status.dispatching == 0

@@ -389,6 +389,7 @@ impl App {
             .route("/commands/sendMessage", post(send_message))
             .route("/commands/setModel", post(set_model))
             .route("/commands/setIdleNudge", post(set_idle_nudge))
+            .route("/commands/keepChat", post(keep_chat))
             .route("/commands/retryMessage", post(retry_message))
             .route("/commands/stopSession", post(stop_session))
             .route("/commands/archiveSession", post(archive_session))
@@ -657,6 +658,8 @@ impl App {
             idle_nudge_enabled: subagents.is_some().then_some(session.idle_nudge_enabled),
             subagents,
             throwaway: session.throwaway,
+            review_flagged: session.review_flagged,
+            kept: session.kept,
             created_at: session.created_at,
             status,
         })
@@ -1335,6 +1338,38 @@ async fn set_model(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<Comma
     Ok(Json(CommandResponse {
         status: wire_status(handle.status().await?)?,
     }))
+}
+async fn keep_chat(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<Empty> {
+    let request: KeepChat = body(&bytes)?;
+    let store = app.store.clone();
+    let now = crate::schedule::now_ms();
+    let session = tokio::task::spawn_blocking(move || {
+        let session = store.reader()?.session(&request.session_id)?;
+        // Keeping or unkeeping a chat already in that state is not an error, so a retry succeeds.
+        if let Some(session) = &session
+            && session.parent_session_id.is_none()
+            && session.root_session_id.is_none()
+        {
+            store.set_kept(&session.id, request.kept, now)?;
+        }
+        Ok::<_, boblm_store::Error>(session)
+    })
+    .await
+    .map_err(ApiError::internal)??;
+    let Some(session) = session else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "not_found",
+            "This chat does not exist. Reload the chat list.".into(),
+        ));
+    };
+    if session.parent_session_id.is_some() || session.root_session_id.is_some() {
+        return Err(ApiError::invalid(format!(
+            "Only top-level chats can be kept. A subagent is deleted after {} hours of inactivity.",
+            boblm_tuning::STALE_SUBAGENT_AGE.as_secs() / 3600
+        )));
+    }
+    Ok(Json(Empty {}))
 }
 async fn set_idle_nudge(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<Empty> {
     let request: SetIdleNudge = body(&bytes)?;

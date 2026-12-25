@@ -168,6 +168,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "RetryMessage",
         "SetModel",
         "SetIdleNudge",
+        "KeepChat",
         "MoveClaudeAccount",
         "MoveClaudeAccountReply",
         "AddProject",
@@ -288,6 +289,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             report_failures: 1,
         }),
         throwaway: true,
+        review_flagged: true,
+        kept: false,
         created_at: 1,
         status: status.clone(),
     };
@@ -331,6 +334,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             json!({"sessionId":"s","model":"opus","effort":"high"}),
         ),
         ("SetIdleNudge", json!({"sessionId":"s","enabled":false})),
+        ("KeepChat", json!({"sessionId":"s","kept":true})),
         (
             "MoveClaudeAccount",
             json!({"sessionId":"s","accountKey":"claude-plan-a"}),
@@ -455,6 +459,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("renamed", json!({"name":"Work"})),
         ("archived", json!({"archived":true})),
         ("idle_nudge_changed", json!({"enabled":false})),
+        ("review_changed", json!({"reviewFlagged":true,"kept":false})),
         ("state_summary", serde_json::to_value(&status)?),
         ("subagents_changed", json!({})),
         ("questions_changed", json!({})),

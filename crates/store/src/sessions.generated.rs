@@ -39,7 +39,7 @@ pub fn create(conn: impl MutationConnection, params: CreateParams<'_>) -> Result
     )
 }
 
-const LIST_SQL: &str = r"SELECT id, working_directory, agent_session_id, created_at, archived, model, effort, name, applied_model, applied_effort, project_id, agent, account_id, parent_session_id, root_session_id, role, account_key, idle_nudge_enabled, speed, applied_speed, throwaway FROM sessions ORDER BY position, id";
+const LIST_SQL: &str = r"SELECT id, working_directory, agent_session_id, created_at, archived, model, effort, name, applied_model, applied_effort, project_id, agent, account_id, parent_session_id, root_session_id, role, account_key, idle_nudge_enabled, speed, applied_speed, throwaway, review_flagged, kept FROM sessions ORDER BY position, id";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListRow {
@@ -64,6 +64,8 @@ pub struct ListRow {
     pub speed: Option<String>,
     pub applied_speed: Option<String>,
     pub throwaway: bool,
+    pub review_flagged: bool,
+    pub kept: bool,
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<ListRow>> {
@@ -91,6 +93,8 @@ pub fn list(conn: &Connection) -> Result<Vec<ListRow>> {
             speed: row.get(18)?,
             applied_speed: row.get(19)?,
             throwaway: row.get(20)?,
+            review_flagged: row.get(21)?,
+            kept: row.get(22)?,
         })
     })?;
     rows.collect()
