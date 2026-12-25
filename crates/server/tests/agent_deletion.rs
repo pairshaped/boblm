@@ -34,6 +34,9 @@ fn fixture() -> (tempfile::TempDir, Store) {
     (temp, store)
 }
 fn child(store: &Store) {
+    child_named(store, CHILD);
+}
+fn child_named(store: &Store, id: &str) {
     let project = store
         .reader()
         .unwrap()
@@ -46,9 +49,9 @@ fn child(store: &Store) {
         .unwrap();
     store
         .spawn_peer(boblm_store::PeerSpawn {
-            request_id: CHILD.into(),
+            request_id: id.into(),
             caller: "root".into(),
-            arguments: "{}".into(),
+            arguments: format!(r#"{{"id":"{id}"}}"#),
             project_id: project,
             agent: "claude".into(),
             model: "sonnet".into(),
@@ -718,5 +721,70 @@ async fn deleting_an_active_chat_keeps_the_owner_question_and_mid_handoff_refusa
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     assert!(text(&refused).contains("unanswered owner question"));
     assert!(!store.reader().unwrap().session_deleted("target").unwrap());
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_refused_deletion_of_a_mid_handoff_root_changes_nothing() {
+    const SECOND: &str = "10000000-0000-4000-8000-000000000002";
+    let (_temp, store) = fixture();
+    child(&store);
+    child_named(&store, SECOND);
+    let counting = Counting::default();
+    let app = App::open(store.clone(), Arc::new(counting.clone()), TOKEN.into())
+        .await
+        .unwrap();
+    let router = app.router(None);
+    start_turn(&router, &counting, CHILD).await;
+    start_turn(&router, &counting, SECOND).await;
+    for id in [CHILD, SECOND] {
+        store
+            .record_event(
+                id,
+                "agent_event",
+                json!({"type":"result","subtype":"success"}),
+                5,
+            )
+            .unwrap();
+    }
+    assert!(
+        store
+            .request_cross_handoff(
+                "root",
+                &boblm_store::HandoffDestination {
+                    source_reset: 50,
+                    agent: "codex".into(),
+                    model: boblm_tuning::MODEL_GPT_6_2_SOL.into(),
+                    effort: Some("high".into()),
+                    account_key: boblm_tuning::CODEX_ACCOUNT_KEY_PLAN.into(),
+                },
+                6,
+            )
+            .unwrap(),
+        "the root is mid-handoff"
+    );
+    let (status, reply) = command(&router, "deleteSession", json!({"sessionId":"root"})).await;
+    assert_ne!(status, StatusCode::OK, "{reply}");
+    assert!(
+        reply["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("handing off"),
+        "{reply}"
+    );
+    assert_eq!(shutdowns(&counting), 0, "no agent was stopped");
+    let reader = store.reader().unwrap();
+    for id in ["root", CHILD, SECOND] {
+        assert!(!reader.session_deleted(id).unwrap(), "{id} still exists");
+        assert!(reader.sessions().unwrap().iter().any(|s| s.id == id));
+    }
+    // The chats still take work: the refusal released every reservation.
+    let (status, reply) = command(
+        &router,
+        "sendMessage",
+        json!({"sessionId":CHILD, "messageId":uuid::Uuid::new_v4().to_string(), "content":"more"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
     app.shutdown().await.unwrap();
 }

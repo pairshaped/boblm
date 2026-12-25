@@ -362,13 +362,35 @@ impl Store {
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
         let tx = conn.transaction()?;
+        let throwaway = |tx: &rusqlite::Transaction<'_>, id: &str| -> Result<bool> {
+            Ok(sql::is_throwaway(tx, sql::IsThrowawayParams { id })?
+                .first()
+                .copied()
+                .unwrap_or(false))
+        };
         let subagents = if archived {
-            sql::subagents(
+            let link = sql::link(&tx, sql::LinkParams { id })?.pop();
+            if link.is_some_and(|l| l.parent_session_id.is_some() || l.root_session_id.is_some())
+                && throwaway(&tx, id)?
+            {
+                return Err(Error::ChatDeletion(
+                    "This chat is a throwaway, so it is deleted instead of archived.".into(),
+                ));
+            }
+            // A throwaway subagent is deleted, never archived, even one spawned while its root
+            // was being archived (ADR 0056).
+            let mut kept = Vec::new();
+            for subagent in sql::subagents(
                 &tx,
                 sql::SubagentsParams {
                     root_session_id: id,
                 },
-            )?
+            )? {
+                if !throwaway(&tx, &subagent)? {
+                    kept.push(subagent);
+                }
+            }
+            kept
         } else {
             Vec::new()
         };
@@ -439,7 +461,7 @@ fn check_archive_limits(
                 )
             } else {
                 format!(
-                    "This chat already has {kept} archived subagents, the most it may keep. Delete an archived subagent you no longer need, or delete this one instead of archiving it."
+                    "This chat already has {kept} archived subagents, and a chat may keep at most {limit}. Delete an archived subagent you no longer need, or delete this one instead of archiving it."
                 )
             }));
         }

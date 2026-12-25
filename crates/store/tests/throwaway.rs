@@ -163,3 +163,27 @@ fn a_throwaway_root_that_hands_off_keeps_the_handoff_lifecycle_and_its_replaceme
     assert!(reader.session_deleted("child").unwrap());
     assert!(reader.session_deleted(&replacement).unwrap());
 }
+
+#[test]
+fn the_store_never_archives_a_throwaway_subagent() {
+    let (_temp, store) = store();
+    let project = project(&store);
+    create(&store, &project, "root", false);
+    subagent(&store, &project, "root", "temp-child", true);
+    subagent(&store, &project, "root", "kept-child", false);
+    // Archiving the root archives the kept subagent and leaves the throwaway one for the delete
+    // path, even if it was spawned a moment before the archive.
+    store.set_archived("root", true).unwrap();
+    let rows = store.reader().unwrap().sessions().unwrap();
+    let archived = |id: &str| rows.iter().find(|row| row.id == id).unwrap().archived;
+    assert!(archived("root") && archived("kept-child"));
+    assert!(!archived("temp-child"));
+    // Archiving the throwaway subagent directly is refused with a sentence.
+    let error = store.set_archived("temp-child", true).unwrap_err();
+    assert!(
+        error.to_string().contains("deleted instead of archived"),
+        "{error}"
+    );
+    // Reopening is unaffected.
+    store.set_archived("root", false).unwrap();
+}

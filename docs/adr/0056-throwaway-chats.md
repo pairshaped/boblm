@@ -23,8 +23,11 @@ delete (ADR 0030), which stops the agent and its jobs first, and reports that th
 The HTTP reply carries the chat's last status marked archived; the list stream's deletion event
 removes the chat from every browser. `archive_peer` replies with `deleted: true`.
 
-Archiving a root also deletes its throwaway subagents before archiving the root and its other
-subagents. Deleting a root deletes all its subagents, as for any chat. A throwaway chat is never
+Archiving a root first goes through the archive limits (ADR 0055) and archives the root and its
+other subagents. Only then does it delete the root's throwaway subagents, so a refused archive
+deletes nothing. The store never archives a throwaway subagent: a root's archive skips them
+(including one spawned while the archive ran), and archiving one directly is refused with a
+sentence. They are deleted right after, and a retry of the archive finishes any that remain. Deleting a root deletes all its subagents, as for any chat. A throwaway chat is never
 archived, so it never counts toward either archive limit.
 
 A throwaway handoff source keeps the ordinary handoff lifecycle: the server archives it and
@@ -42,3 +45,7 @@ Pinging a subagent that has been deleted fails with a message to spawn a new one
 
 The sidebar status line says `throwaway` under such a chat, with a tooltip that it is deleted
 instead of archived.
+
+A retry of an archive request on a throwaway that is already deleted answers as the first request
+did: the deletion receipt records the flag. If the chat's last status cannot be read before the
+deletion, the reply carries a placeholder status marked archived rather than an error.

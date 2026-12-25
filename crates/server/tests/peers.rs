@@ -4007,11 +4007,9 @@ async fn subagents_default_to_throwaway_and_archiving_one_or_its_root_deletes_it
     .await;
     assert_eq!(at_limit["result"]["isError"], false, "{at_limit}");
     assert!(reader.session_deleted(explicit).unwrap());
-    for index in 0..boblm_tuning::ARCHIVED_CHAT_LIMIT {
-        store.delete_session(&format!("old-{index}")).unwrap();
-    }
 
-    // Archiving the root deletes its remaining throwaway subagent and archives the kept one.
+    // A root the limit refuses keeps its throwaway subagents: nothing is deleted until the
+    // archive has gone through.
     let again = "00000000-0000-4000-8000-000000000206";
     tool_value(
         &call(
@@ -4023,9 +4021,8 @@ async fn subagents_default_to_throwaway_and_archiving_one_or_its_root_deletes_it
         )
         .await,
     );
-    let owner_archive = router
-        .clone()
-        .oneshot(
+    let archive_root = || {
+        router.clone().oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/commands/archiveSession")
@@ -4034,8 +4031,28 @@ async fn subagents_default_to_throwaway_and_archiving_one_or_its_root_deletes_it
                 .body(Body::from(r#"{"sessionId":"caller"}"#))
                 .unwrap(),
         )
-        .await
-        .unwrap();
+    };
+    let refused = archive_root().await.unwrap();
+    assert_eq!(refused.status(), StatusCode::CONFLICT);
+    assert!(
+        !reader.session_deleted(again).unwrap(),
+        "a refused archive deletes none of the root's throwaway subagents"
+    );
+    assert!(
+        !reader
+            .sessions()
+            .unwrap()
+            .iter()
+            .find(|row| row.id == "caller")
+            .unwrap()
+            .archived
+    );
+    for index in 0..boblm_tuning::ARCHIVED_CHAT_LIMIT {
+        store.delete_session(&format!("old-{index}")).unwrap();
+    }
+
+    // Archiving the root deletes its remaining throwaway subagent and archives the kept one.
+    let owner_archive = archive_root().await.unwrap();
     assert_eq!(owner_archive.status(), StatusCode::OK);
     assert!(
         reader.session_deleted(again).unwrap(),

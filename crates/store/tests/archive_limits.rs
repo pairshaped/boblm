@@ -76,7 +76,7 @@ fn a_root_keeps_at_most_the_per_chat_number_of_archived_subagents() {
     }
     let message = refusal(store.set_archived(&children[PER_CHAT], true));
     assert!(
-        message.contains("already has 5 archived subagents, the most it may keep"),
+        message.contains("already has 5 archived subagents, and a chat may keep at most 5"),
         "{message}"
     );
     assert!(message.contains("delete this one instead of archiving it"));

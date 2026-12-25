@@ -74,6 +74,7 @@ fn message(store: &Store, id: &str, at: i64) {
         .unwrap();
 }
 
+const LATE: i64 = 1_000_000;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 
 #[test]
@@ -105,9 +106,9 @@ fn the_check_is_claimed_once_per_interval_and_the_claim_survives_a_restart() {
 #[test]
 fn a_flag_is_cleared_by_new_activity_and_by_reopening_and_each_change_is_announced() {
     let (_temp, store) = store();
-    assert!(store.flag_for_review("root", 10).unwrap());
+    assert!(store.flag_for_review("root", 10, LATE).unwrap());
     assert!(
-        !store.flag_for_review("root", 11).unwrap(),
+        !store.flag_for_review("root", 11, LATE).unwrap(),
         "already flagged"
     );
     assert!(row(&store, "root").review_flagged);
@@ -115,7 +116,7 @@ fn a_flag_is_cleared_by_new_activity_and_by_reopening_and_each_change_is_announc
     message(&store, "root", 20);
     assert!(!row(&store, "root").review_flagged, "activity clears it");
 
-    store.flag_for_review("root", 30).unwrap();
+    store.flag_for_review("root", 30, LATE).unwrap();
     store.set_archived("root", true).unwrap();
     assert!(
         row(&store, "root").review_flagged,
@@ -140,7 +141,7 @@ fn a_flag_is_cleared_by_new_activity_and_by_reopening_and_each_change_is_announc
 fn keep_is_permanent_until_unkept_and_only_applies_to_top_level_chats() {
     let (_temp, store) = store();
     subagent(&store, "child");
-    store.flag_for_review("root", 10).unwrap();
+    store.flag_for_review("root", 10, LATE).unwrap();
     assert!(store.set_kept("root", true, 11).unwrap());
     let kept = row(&store, "root");
     assert!(kept.kept && !kept.review_flagged, "keeping clears the flag");
@@ -201,4 +202,189 @@ fn candidates_report_last_activity_and_leave_out_handoff_sources() {
         "a handoff source is deleted by its own lifecycle, never flagged"
     );
     assert!(candidates.iter().any(|c| c.id == replacement));
+}
+
+fn last_activity(store: &Store, id: &str) -> i64 {
+    store
+        .reader()
+        .unwrap()
+        .stale_candidates()
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == id)
+        .unwrap()
+        .last_activity
+}
+fn settle(store: &Store, id: &str) {
+    store.transition(id, "queued", "started").unwrap();
+}
+
+#[test]
+fn only_real_activity_counts_and_state_summary_noise_never_does() {
+    let (_temp, store) = store();
+    let baseline = last_activity(&store, "root");
+    // What every usage refresh and status change appends to every chat, archived or not.
+    store
+        .record_event(
+            "root",
+            "state_summary",
+            json!({"turnActive": false}),
+            90_000,
+        )
+        .unwrap();
+    store
+        .publish_summary("root", json!({"turnActive": false}))
+        .unwrap();
+    for (kind, payload) in [
+        ("delivery_changed", json!({})),
+        ("session_stopping", json!({})),
+        ("session_stopped", json!({})),
+        ("session_renamed", json!({})),
+        ("agent_event", json!({"type":"stream_event"})),
+        ("agent_event", json!({"type":"usage"})),
+        ("agent_event", json!({"type":"background_jobs"})),
+        ("agent_event", json!({"type":"system","subtype":"init"})),
+    ] {
+        store.record_event("root", kind, payload, 90_000).unwrap();
+    }
+    assert_eq!(
+        last_activity(&store, "root"),
+        baseline,
+        "noise is not activity"
+    );
+
+    let mut at = 100_000;
+    for (kind, payload) in [
+        ("message_appended", json!({})),
+        ("questions_changed", json!({})),
+        ("archive_changed", json!({"archived": true})),
+        ("agent_event", json!({"type":"assistant"})),
+        ("agent_event", json!({"type":"user"})),
+        ("agent_event", json!({"type":"result"})),
+        ("agent_event", json!({"type":"command_lifecycle"})),
+    ] {
+        store
+            .record_event("root", kind, payload.clone(), at)
+            .unwrap();
+        assert_eq!(
+            last_activity(&store, "root"),
+            at,
+            "{kind} {payload} is activity"
+        );
+        at += 1_000;
+    }
+}
+
+#[test]
+fn noise_does_not_clear_a_flag_but_activity_does() {
+    let (_temp, store) = store();
+    store.flag_for_review("root", 10, LATE).unwrap();
+    store
+        .record_event("root", "state_summary", json!({}), 20)
+        .unwrap();
+    store
+        .record_event("root", "agent_event", json!({"type":"stream_event"}), 21)
+        .unwrap();
+    assert!(row(&store, "root").review_flagged);
+    message(&store, "root", 22);
+    assert!(!row(&store, "root").review_flagged);
+}
+
+#[test]
+fn flagging_rechecks_everything_in_the_flagging_statement() {
+    let (_temp, store) = store();
+    message(&store, "root", 500);
+    assert!(
+        !store.flag_for_review("root", 600, 499).unwrap(),
+        "activity after the cutoff blocks the flag"
+    );
+    store.set_kept("root", true, 600).unwrap();
+    assert!(
+        !store.flag_for_review("root", 601, LATE).unwrap(),
+        "a Keep that landed after the snapshot is never overwritten"
+    );
+    assert!(row(&store, "root").kept && !row(&store, "root").review_flagged);
+    store.set_kept("root", false, 602).unwrap();
+    store
+        .ask(
+            "20000000-0000-4000-8000-000000000010",
+            "root",
+            "Which way?",
+            &[],
+            700,
+        )
+        .unwrap();
+    assert!(
+        !store.flag_for_review("root", 800, LATE).unwrap(),
+        "open question"
+    );
+}
+
+#[test]
+fn an_unarchived_chat_with_queued_input_is_not_stale_but_an_archived_one_is() {
+    let (_temp, store) = store();
+    subagent(&store, "child"); // its first message is still queued
+    let reader = store.reader().unwrap();
+    assert!(!reader.is_stale("child", LATE).unwrap(), "queued input");
+    settle(&store, "child");
+    assert!(reader.is_stale("child", LATE).unwrap());
+    assert!(!reader.is_stale("child", 0).unwrap(), "recent activity");
+}
+
+#[test]
+fn a_stale_delete_refuses_when_activity_arrived_since_the_snapshot() {
+    let (_temp, store) = store();
+    subagent(&store, "reopened");
+    subagent(&store, "pinged");
+    subagent(&store, "quiet");
+    for id in ["reopened", "pinged", "quiet"] {
+        settle(&store, id);
+    }
+    store.set_archived("reopened", true).unwrap();
+    // The sweep took its snapshot here...
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    // ...then the parent reopened one chat and pinged another.
+    store.set_archived("reopened", false).unwrap();
+    message(&store, "pinged", now_ms + 10_000);
+    assert!(!store.delete_session_if_stale("reopened", now_ms).unwrap());
+    assert!(!store.delete_session_if_stale("pinged", now_ms).unwrap());
+    assert!(store.delete_session_if_stale("quiet", now_ms).unwrap());
+    let reader = store.reader().unwrap();
+    assert!(!reader.session_deleted("reopened").unwrap());
+    assert!(!reader.session_deleted("pinged").unwrap());
+    assert!(reader.session_deleted("quiet").unwrap());
+    assert_eq!(reader.outstanding_messages("pinged").unwrap().len(), 0);
+}
+
+#[test]
+fn deleting_a_chat_removes_its_pending_reports_and_records_whether_it_was_a_throwaway() {
+    let (_temp, store) = store();
+    subagent(&store, "child");
+    settle(&store, "child");
+    store
+        .record_event(
+            "child",
+            "agent_event",
+            json!({"type":"result","subtype":"success"}),
+            50,
+        )
+        .unwrap();
+    assert_eq!(
+        store
+            .reader()
+            .unwrap()
+            .pending_subagent_reports()
+            .unwrap()
+            .len(),
+        1
+    );
+    store.delete_session("child").unwrap();
+    let reader = store.reader().unwrap();
+    assert!(reader.pending_subagent_reports().unwrap().is_empty());
+    assert!(!reader.deleted_throwaway("child").unwrap());
 }

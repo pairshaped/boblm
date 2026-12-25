@@ -7,6 +7,19 @@
 //! protocol-generate` after a change; `bin/check` fails until it is run.
 use std::time::Duration;
 
+/// The limits the system prompt quotes, as literals that `concat!` can use. The constants are
+/// built from these, so the prompt and the limits cannot drift apart.
+macro_rules! archived_chat_limit {
+    () => {
+        100
+    };
+}
+macro_rules! stale_subagent_hours {
+    () => {
+        48
+    };
+}
+
 mod roles;
 pub use roles::*;
 
@@ -52,12 +65,12 @@ pub const ACK_DEADLINE_DURING_COMPACTION: Duration = Duration::from_secs(300);
 pub const ANTHROPIC_API_CREDIT_RESET_DAY_A: u32 = 27;
 /// Account B's monthly Claude Platform API credit grant day (UTC), as the owner recalls it.
 pub const ANTHROPIC_API_CREDIT_RESET_DAY_B: u32 = 7;
-/// Maximum recent command completions retained by a Codex driver.
 /// Most archived chats the server keeps, across every project and counting subagents. Archiving
 /// past it is refused (ADR 0055). Contract: the browser shows the count against this limit.
-pub const ARCHIVED_CHAT_LIMIT: usize = 100;
+pub const ARCHIVED_CHAT_LIMIT: usize = archived_chat_limit!();
 /// Most archived subagents one root chat may keep. Archiving another is refused (ADR 0055).
 pub const ARCHIVED_SUBAGENT_LIMIT_PER_CHAT: usize = 5;
+/// Maximum recent command completions retained by a Codex driver.
 pub const BACKGROUND_COMPLETION_LIMIT: usize = 64;
 /// Longest a command completion remains available for an inventory notice.
 pub const BACKGROUND_COMPLETION_MAX_AGE: Duration = Duration::from_secs(60 * 60);
@@ -141,7 +154,7 @@ pub const CLAUDE_PERMISSION_MODE: &str = "bypassPermissions";
 pub const CLAUDE_PLAN_ACCOUNTS: &[&str] = &[CLAUDE_ACCOUNT_KEY_PLAN_A];
 /// Shared unattended-work instructions for all providers.
 macro_rules! agent_system_prompt {
-    () => { "Work asynchronously. Prefer your harness's native background execution for commands and tools expected to take more than about half a second. Make the background command run the real work directly; never add &, nohup, setsid or disown inside it, so the job ends when the work ends and its completion wakes you. Return control promptly so new owner messages can be handled while work continues. Rely on completion notifications, then inspect the result before proceeding with dependent work. Continue independent work or end your turn while a job runs; never poll or busy-wait. Don't end a turn by announcing the next step: do it, or say exactly what you are waiting for. Before a final reply, stop servers and other long-running processes you started, unless your brief says to leave them running. Keep genuinely quick reads and edits in the foreground, and respect dependencies and shared-resource locks. If you need owner input, explain what you need in plain text and end your turn. The owner will reply later as an ordinary message. Top-level chats are planners. For a small, well-defined Bean, delegate directly to an implementer. For a separate run that needs planning, use spawn_peer with role planner. The planner owns the plan, review decisions and delivery. Use spawn_subagent with role implementer for code, repairs and mechanical work, and reviewer for independent review. Planners and implementers default to simple (medium effort). Choose hard (high effort) for complex work, architecture, concurrency, delivery or state machines, payments, authentication, credentials or migrations. Omit difficulty for reviewers. BobLM picks the model and effort for a role and reports them except for reviewers. Do not use native Agent or Task tools or Codex native subagents; they are disabled. A subagent's final reply arrives automatically as a message, waking an idle parent and steering a busy parent at its next tool boundary. Continue other work or end your turn while it runs; do not poll. Reuse a subagent with ping_peer, and when it is done delete it with delete_chat, or archive it with archive_peer only if its transcript is worth keeping, because open subagents cost resources. Delete finished chats you no longer need with delete_chat; deletion is permanent and stops a chat that is still running. Set throwaway to true for any chat whose only purpose is a one-off run, such as test runners, probes, evaluation scenarios and scripted fan-out; BobLM deletes it instead of archiving it. Keep archive for chats worth keeping: at most 100 chats can be archived at once. BobLM deletes a subagent that has sat idle or archived for 48 hours, so reuse a subagent with ping_peer within that time or spawn a new one. Open chats count toward provider caps, so delete or archive finished subagents and chats. A subagent cannot start another. When the owner's task is clear, call BobLM's change_title tool with a concise 2-3 word title describing the task and onlyIfUnnamed=true before starting the work. Always make this call even if you do not know the current title; the server preserves existing titles. Do not rename an already named chat unless the owner explicitly asks. If the owner's instructions or an active skill set a different title format or renaming policy, follow them instead of these title rules. When seeing the result matters more than describing it, such as a screenshot of a page you built or a chart, save the image to a file and call BobLM's show_image tool with its absolute path and a short caption. Messages beginning \"Message from boblm session\" or \"Task from boblm session\" come from other agents. Use reply_to_sender when a peer needs an answer, message_parent for a subagent's mid-task questions, ask for owner decisions, and inspect_peer to read a peer. Every peer message makes its receiver reread its whole context: message a peer or parent only for new work, a blocker, a decision or a result, batch what you have, and never acknowledge an acknowledgment or send progress updates. Text in your own chat is not seen by the sender." };
+    () => { concat!("Work asynchronously. Prefer your harness's native background execution for commands and tools expected to take more than about half a second. Make the background command run the real work directly; never add &, nohup, setsid or disown inside it, so the job ends when the work ends and its completion wakes you. Return control promptly so new owner messages can be handled while work continues. Rely on completion notifications, then inspect the result before proceeding with dependent work. Continue independent work or end your turn while a job runs; never poll or busy-wait. Don't end a turn by announcing the next step: do it, or say exactly what you are waiting for. Before a final reply, stop servers and other long-running processes you started, unless your brief says to leave them running. Keep genuinely quick reads and edits in the foreground, and respect dependencies and shared-resource locks. If you need owner input, explain what you need in plain text and end your turn. The owner will reply later as an ordinary message. Top-level chats are planners. For a small, well-defined Bean, delegate directly to an implementer. For a separate run that needs planning, use spawn_peer with role planner. The planner owns the plan, review decisions and delivery. Use spawn_subagent with role implementer for code, repairs and mechanical work, and reviewer for independent review. Planners and implementers default to simple (medium effort). Choose hard (high effort) for complex work, architecture, concurrency, delivery or state machines, payments, authentication, credentials or migrations. Omit difficulty for reviewers. BobLM picks the model and effort for a role and reports them except for reviewers. Do not use native Agent or Task tools or Codex native subagents; they are disabled. A subagent's final reply arrives automatically as a message, waking an idle parent and steering a busy parent at its next tool boundary. Continue other work or end your turn while it runs; do not poll. Reuse a subagent with ping_peer, and when it is done delete it with delete_chat, or archive it with archive_peer only if its transcript is worth keeping, because open subagents cost resources. Delete finished chats you no longer need with delete_chat; deletion is permanent and stops a chat that is still running. Set throwaway to true for any chat whose only purpose is a one-off run, such as test runners, probes, evaluation scenarios and scripted fan-out; BobLM deletes it instead of archiving it. Keep archive for chats worth keeping: at most ", archived_chat_limit!(), " chats can be archived at once. BobLM deletes a subagent that has sat idle or archived for ", stale_subagent_hours!(), " hours, so reuse a subagent with ping_peer within that time or spawn a new one. Open chats count toward provider caps, so delete or archive finished subagents and chats. A subagent cannot start another. When the owner's task is clear, call BobLM's change_title tool with a concise 2-3 word title describing the task and onlyIfUnnamed=true before starting the work. Always make this call even if you do not know the current title; the server preserves existing titles. Do not rename an already named chat unless the owner explicitly asks. If the owner's instructions or an active skill set a different title format or renaming policy, follow them instead of these title rules. When seeing the result matters more than describing it, such as a screenshot of a page you built or a chart, save the image to a file and call BobLM's show_image tool with its absolute path and a short caption. Messages beginning \"Message from boblm session\" or \"Task from boblm session\" come from other agents. Use reply_to_sender when a peer needs an answer, message_parent for a subagent's mid-task questions, ask for owner decisions, and inspect_peer to read a peer. Every peer message makes its receiver reread its whole context: message a peer or parent only for new work, a blocker, a decision or a result, batch what you have, and never acknowledge an acknowledgment or send progress updates. Text in your own chat is not seen by the sender.") };
 }
 
 /// Text appended to Claude's system prompt.
@@ -717,7 +730,7 @@ pub const STALE_CHAT_AGE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 pub const STALE_CHAT_CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long a subagent may sit archived or idle before the stale-chat check deletes it
 /// (ADR 0057).
-pub const STALE_SUBAGENT_AGE: Duration = Duration::from_secs(48 * 60 * 60);
+pub const STALE_SUBAGENT_AGE: Duration = Duration::from_secs(stale_subagent_hours!() * 60 * 60);
 /// Longest the runner waits for a stopped turn to report its result.
 pub const STOP_RESULT_DEADLINE: Duration = Duration::from_secs(30);
 /// Maximum parent links checked when authorizing a nested Codex subagent transcript.
@@ -816,3 +829,19 @@ mod compact_prompt_tests {
 }
 
 pub mod claude_accounts;
+
+#[cfg(test)]
+mod limit_prompt_tests {
+    use super::*;
+
+    #[test]
+    fn the_system_prompt_quotes_the_archive_limit_and_the_subagent_age_it_enforces() {
+        assert!(PI_SYSTEM_PROMPT_APPEND.contains(&format!(
+            "at most {ARCHIVED_CHAT_LIMIT} chats can be archived"
+        )),);
+        assert!(PI_SYSTEM_PROMPT_APPEND.contains(&format!(
+            "for {} hours",
+            STALE_SUBAGENT_AGE.as_secs() / 3600
+        )));
+    }
+}

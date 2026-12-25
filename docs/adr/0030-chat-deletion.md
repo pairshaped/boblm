@@ -10,7 +10,14 @@ that is moving to another Claude account, or is mid-handoff to another provider,
 until that finishes. Project files and the agent's own transcript remain outside this operation.
 Deleting a root also deletes all its subagents, archived or not.
 
-A deletion receipt retains the chat ID so delayed creation requests cannot recreate it.
+Every refusal for the whole deletion set (the chat and all its subagents) is raised before any
+agent is stopped or any row is removed: once the set is reserved, the server checks that no chat
+in it is mid-handoff or saving a credential, so a refused deletion changes nothing. The deleting
+transaction repeats the checks.
+
+A deletion receipt retains the chat ID so delayed creation requests cannot recreate it. It also
+records whether the chat was a throwaway (ADR 0056). Deleting a chat removes its pending
+subagent reports with it, so no report is left to deliver or to fail against a deleted chat.
 Agent deletions also retain the deleting session ID, including on cascaded subagents.
 The global session-list stream retains a deletion event so other devices remove the chat.
 Upload paths remain in a cleanup queue until their files are removed; deletion retries and
@@ -59,3 +66,8 @@ Agents delete one-off peers and subagents when they are finished instead of only
 them (ADR 0055 caps the archive). Delete only chats whose history is no longer needed.
 Deletion permanently removes BobLM's history, uploads and stored transcripts.
 The provider's own transcript files remain outside this operation.
+
+The stale-chat check (ADR 0057) deletes a subagent through the same reservation, but only if the
+subagent is still stale: the server tests that after reserving it, and the deleting transaction
+tests it again, so a message or reopen that arrives during the sweep keeps the chat and its
+queued message.

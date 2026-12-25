@@ -25,8 +25,36 @@ pub type ApiResult<T> = Result<Json<T>, ApiError>;
 /// What an archive request did to the chat (ADR 0056).
 pub enum ArchiveOutcome {
     Archived,
-    /// The chat was a throwaway, so it was deleted. Carries its last status when it could be read.
-    Deleted(Option<Box<SessionStatus>>),
+    /// The chat was a throwaway, so it was deleted. Carries its last status, marked archived, or
+    /// a placeholder when the chat was already gone or its status could not be read.
+    Deleted(Box<SessionStatus>),
+}
+/// The status a deleted throwaway reports: its last one, marked archived, or an empty placeholder
+/// when it was already gone or could not be read. The list stream tells the browser it is gone.
+fn deleted_status(last: Option<SessionStatus>) -> SessionStatus {
+    let mut status = last.unwrap_or_else(|| SessionStatus {
+        account_key: None,
+        prompt_suggestion: None,
+        jobs: None,
+        usage: None,
+        account_usage: None,
+        selection_pending: false,
+        held_reason: None,
+        queue_held: false,
+        running: false,
+        turn_active: false,
+        stopping: false,
+        queued: 0,
+        dispatching: 0,
+        uncertain: 0,
+        rejected: 0,
+        archived: true,
+        model: String::new(),
+        effort: None,
+        speed: None,
+    });
+    status.archived = true;
+    status
 }
 #[derive(Debug)]
 pub struct ApiError(
@@ -552,7 +580,8 @@ impl App {
     }
     /// Archive a root and stop its subagent runners too. The store also cascades the
     /// database rows, so a runner that is not attached still ends archived. A throwaway chat is
-    /// deleted instead (ADR 0056), and so are a root's throwaway subagents.
+    /// deleted instead (ADR 0056), and so are a root's throwaway subagents, but only after the
+    /// archive limits have passed the root, so a refused archive deletes nothing.
     pub(crate) async fn archive_cascade(
         self: &Arc<Self>,
         id: &str,
@@ -560,57 +589,67 @@ impl App {
     ) -> Result<ArchiveOutcome, ApiError> {
         if archived {
             let (store, chat) = (self.store.clone(), id.to_owned());
-            let (throwaway, source, throwaway_subagents) =
+            let (gone, throwaway, source) =
                 tokio::task::spawn_blocking(move || -> Result<_, boblm_store::Error> {
                     let reader = store.reader()?;
                     Ok((
+                        reader.session_deleted(&chat)? && reader.deleted_throwaway(&chat)?,
                         reader.is_throwaway(&chat)?,
                         reader.is_handoff_source(&chat)?,
-                        reader.throwaway_subagents(&chat)?,
                     ))
                 })
                 .await
                 .map_err(ApiError::internal)??;
+            // A retry after the throwaway was deleted answers as the first request did.
+            if gone {
+                return Ok(ArchiveOutcome::Deleted(Box::new(deleted_status(None))));
+            }
             // A handoff source keeps the normal handoff lifecycle: its replacement's message
             // refers to it, and the server deletes it a week after the handoff.
             if throwaway && !source {
-                let status = self.status_with_account_for(id).await.ok().map(Box::new);
+                // The chat is deleted whether or not its status can be read, so a failed read
+                // reports a placeholder rather than failing the request.
+                let last = self.status_with_account_for(id).await.ok();
                 delete_chat(self, id.to_owned()).await?;
-                return Ok(ArchiveOutcome::Deleted(status));
-            }
-            for subagent in throwaway_subagents {
-                delete_chat(self, subagent).await?;
+                return Ok(ArchiveOutcome::Deleted(Box::new(deleted_status(last))));
             }
         }
         let (id, _, _) = self
             .deliver(id, |handle| async move { handle.archive(archived).await })
             .await?;
-        let subagents = if archived {
-            let store = self.store.clone();
-            let id = id.clone();
-            tokio::task::spawn_blocking(move || store.reader()?.subagents_of_root(&id))
+        if !archived {
+            return Ok(ArchiveOutcome::Archived);
+        }
+        let (store, root) = (self.store.clone(), id.clone());
+        let (subagents, throwaways) =
+            tokio::task::spawn_blocking(move || -> Result<_, boblm_store::Error> {
+                let reader = store.reader()?;
+                Ok((
+                    reader.subagents_of_root(&root)?,
+                    reader.throwaway_subagents(&root)?,
+                ))
+            })
+            .await
+            .map_err(ApiError::internal)??;
+        for subagent in subagents.iter().filter(|s| !throwaways.contains(s)) {
+            let handle = self
+                .sessions
+                .lock()
                 .await
-                .map_err(ApiError::internal)??
-        } else {
-            Vec::new()
-        };
-        if archived {
-            for subagent in subagents {
-                let handle = self
-                    .sessions
-                    .lock()
-                    .await
-                    .running
-                    .get(&subagent)
-                    .map(|s| s.handle());
-                if let Some(handle) = handle {
-                    match handle.archive(true).await {
-                        Ok(())
-                        | Err(boblm_runner::Error::Store(boblm_store::Error::ChatMoved(_))) => {}
-                        Err(error) => return Err(error.into()),
-                    }
+                .running
+                .get(subagent)
+                .map(|s| s.handle());
+            if let Some(handle) = handle {
+                match handle.archive(true).await {
+                    Ok(()) | Err(boblm_runner::Error::Store(boblm_store::Error::ChatMoved(_))) => {}
+                    Err(error) => return Err(error.into()),
                 }
             }
+        }
+        // The store never archives a throwaway subagent, including one spawned while the root
+        // was being archived, so these are all still present and are deleted now.
+        for subagent in throwaways {
+            delete_chat(self, subagent).await?;
         }
         Ok(ArchiveOutcome::Archived)
     }
@@ -1100,12 +1139,30 @@ async fn delete_session(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<
     delete_chat(&app, request.session_id).await?;
     Ok(Json(Empty {}))
 }
-/// Delete one archived chat and queue its uploads for cleanup. An already deleted chat is not an error
+/// Delete one chat and queue its uploads for cleanup. An already deleted chat is not an error
 /// for a caller that holds a receipt, so a retry after a lost reply succeeds.
 pub(crate) async fn delete_chat(app: &Arc<App>, session_id: String) -> Result<(), ApiError> {
+    delete_chat_unless_active(app, session_id, None)
+        .await
+        .map(|_| ())
+}
+/// Delete a chat only if it is still stale at `cutoff` when the deletion is reserved and again
+/// inside the deleting transaction (ADR 0057). False, with nothing deleted, when it is not.
+pub(crate) async fn delete_chat_if_stale(
+    app: &Arc<App>,
+    session_id: String,
+    cutoff: i64,
+) -> Result<bool, ApiError> {
+    delete_chat_unless_active(app, session_id, Some(cutoff)).await
+}
+async fn delete_chat_unless_active(
+    app: &Arc<App>,
+    session_id: String,
+    stale: Option<i64>,
+) -> Result<bool, ApiError> {
     let app = app.clone();
     // A disconnected owner or a stopped scheduler cannot abandon reserved runners.
-    tokio::spawn(async move { delete_chat_inner(&app, session_id, None).await })
+    tokio::spawn(async move { delete_chat_inner(&app, session_id, None, stale).await })
         .await
         .map_err(|error| ApiError::internal_while("confirm chat deletion", error))?
 }
@@ -1122,7 +1179,7 @@ pub(crate) async fn delete_chat_by_agent(
     })
     .await
     .map_err(ApiError::internal)??;
-    delete_chat_inner(app, receipt.session_id.clone(), Some(&receipt)).await?;
+    delete_chat_inner(app, receipt.session_id.clone(), Some(&receipt), None).await?;
     Ok(receipt)
 }
 
@@ -1130,7 +1187,8 @@ async fn delete_chat_inner(
     app: &App,
     session_id: String,
     agent: Option<&boblm_store::AgentDeletionReceipt>,
-) -> Result<(), ApiError> {
+    stale: Option<i64>,
+) -> Result<bool, ApiError> {
     let mut registry = loop {
         let registry = app.sessions.lock().await;
         if registry.closing {
@@ -1234,13 +1292,45 @@ async fn delete_chat_inner(
     }
     drop(registry);
 
+    let mut deleted = !already_deleted;
     let result = if already_deleted {
         for (_, runner) in std::mem::take(&mut runners) {
             let _ = runner.handle().delete().await;
         }
         Ok(())
     } else {
-        let result = delete_reserved_chats(app, &session_id, &related, agent, &mut runners).await;
+        // Every refusal for the whole deletion set is raised here, before any agent is stopped
+        // or any row is removed, so a refused deletion changes nothing. The reservation above
+        // keeps new work from reaching these chats while the set is checked.
+        let store = app.store.clone();
+        let checked = session_id.clone();
+        let proceed = tokio::task::spawn_blocking(move || -> Result<bool, boblm_store::Error> {
+            let reader = store.reader()?;
+            reader.check_deletion(&checked)?;
+            match stale {
+                Some(cutoff) => reader.is_stale(&checked, cutoff),
+                None => Ok(true),
+            }
+        })
+        .await
+        .map_err(ApiError::internal)
+        .and_then(|checked| checked.map_err(ApiError::from));
+        let result = match proceed {
+            Err(error) => Err(error),
+            Ok(false) => {
+                deleted = false;
+                Ok(())
+            }
+            Ok(true) => match stale {
+                Some(cutoff) => {
+                    delete_stale_reserved(app, &session_id, cutoff, &mut runners, &mut deleted)
+                        .await
+                }
+                None => {
+                    delete_reserved_chats(app, &session_id, &related, agent, &mut runners).await
+                }
+            },
+        };
         if result.is_err() {
             for id in &related {
                 if let Some(child) = runners.get(id) {
@@ -1260,6 +1350,41 @@ async fn delete_chat_inner(
     drop(registry);
     result?;
     app.remove_deleted_uploads().await?;
+    Ok(deleted)
+}
+
+/// Delete one stale chat: stop its agent, then delete its rows only if the chat is still stale
+/// in the deleting transaction. A message or reopen that slipped in after the reservation leaves
+/// the chat in place (`deleted` stays false) with its agent free to resume.
+async fn delete_stale_reserved(
+    app: &App,
+    session_id: &str,
+    cutoff: i64,
+    runners: &mut BTreeMap<String, RunningSession>,
+    deleted: &mut bool,
+) -> Result<(), ApiError> {
+    if let Some(session) = runners.get(session_id) {
+        session.handle().prepare_delete().await?;
+    }
+    let store = app.store.clone();
+    let id = session_id.to_owned();
+    let removed = tokio::task::spawn_blocking(move || store.delete_session_if_stale(&id, cutoff))
+        .await
+        .map_err(ApiError::internal)??;
+    if !removed {
+        *deleted = false;
+        if let Some(session) = runners.get(session_id) {
+            let _ = session.handle().cancel_prepared_deletion().await;
+        }
+        return Ok(());
+    }
+    if let Some(session) = runners.remove(session_id)
+        && let Err(error) = session.handle().delete().await
+    {
+        eprintln!(
+            "session={session_id}: The chat was deleted after its agent stopped, but its runner did not confirm exit: {error}. Check its runner service."
+        );
+    }
     Ok(())
 }
 
@@ -1409,16 +1534,9 @@ macro_rules! session_command {
 session_command!(stop_session, stop);
 async fn archive_session(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<CommandResponse> {
     let request: SessionRef = body(&bytes)?;
-    if let ArchiveOutcome::Deleted(last) = app.archive_cascade(&request.session_id, true).await? {
+    if let ArchiveOutcome::Deleted(status) = app.archive_cascade(&request.session_id, true).await? {
         // The chat is gone, so there is no live status to read. Report what it last was,
         // archived; the list stream's deletion event removes it from every browser.
-        let mut status = last.ok_or_else(|| {
-            ApiError::internal(format!(
-                "Chat {} was deleted but its last status could not be read",
-                request.session_id
-            ))
-        })?;
-        status.archived = true;
         return Ok(Json(CommandResponse { status: *status }));
     }
     let handle = app.delivery_handle(&request.session_id).await?;

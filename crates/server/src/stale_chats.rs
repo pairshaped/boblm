@@ -43,63 +43,57 @@ impl App {
             ..StaleCheck::default()
         };
         for candidate in candidates {
-            let cutoff = if candidate.subagent != 0 {
+            let subagent = candidate.subagent != 0;
+            let cutoff = if subagent {
                 subagent_cutoff
             } else {
                 chat_cutoff
             };
-            let skip = candidate.last_activity > cutoff
-                || (candidate.subagent == 0 && (candidate.kept || candidate.review_flagged));
-            if skip || !self.settled(&candidate.id, candidate.archived).await? {
+            if candidate.last_activity > cutoff
+                || (!subagent && (candidate.kept || candidate.review_flagged))
+            {
                 continue;
             }
-            if candidate.subagent != 0 {
-                if let Err(error) = crate::app::delete_chat(self, candidate.id.clone()).await {
-                    eprintln!(
+            // The store repeats every test when it acts, so this snapshot only saves work: a
+            // chat that is busy in its runner is skipped here, and anything that changed since
+            // the snapshot is caught by the deleting or flagging statement itself.
+            if !candidate.archived && !self.runner_idle(&candidate.id).await {
+                continue;
+            }
+            if subagent {
+                match crate::app::delete_chat_if_stale(self, candidate.id.clone(), cutoff).await {
+                    Ok(deleted) => result.deleted += usize::from(deleted),
+                    Err(error) => eprintln!(
                         "The stale-chat check could not delete subagent {}: {error}. It will try again at the next run.",
                         boblm_protocol::client::shown(&candidate.id)
-                    );
-                    continue;
+                    ),
                 }
-                result.deleted += 1;
             } else {
                 let store = self.store.clone();
                 let id = candidate.id.clone();
-                let flagged = tokio::task::spawn_blocking(move || store.flag_for_review(&id, now))
-                    .await
-                    .map_err(ApiError::internal)??;
+                let flagged =
+                    tokio::task::spawn_blocking(move || store.flag_for_review(&id, now, cutoff))
+                        .await
+                        .map_err(ApiError::internal)??;
                 result.flagged += usize::from(flagged);
             }
         }
         Ok(result)
     }
 
-    /// True when the chat can be acted on: it has no unanswered owner question, and an
-    /// unarchived chat has nothing running, queued or waiting on a job.
-    async fn settled(self: &Arc<Self>, id: &str, archived: bool) -> Result<bool, ApiError> {
-        let store = self.store.clone();
-        let chat = id.to_owned();
-        let asked =
-            tokio::task::spawn_blocking(move || store.reader()?.pending_question_count(&chat))
-                .await
-                .map_err(ApiError::internal)??;
-        if asked > 0 {
-            return Ok(false);
-        }
-        if archived {
-            return Ok(true);
-        }
+    /// True when the chat's runner has nothing running, queued or waiting on a job.
+    async fn runner_idle(self: &Arc<Self>, id: &str) -> bool {
         let Ok(handle) = self.handle(id).await else {
-            return Ok(false);
+            return false;
         };
         match handle.status().await {
-            Ok(status) => Ok(crate::subagent_lifetime::idle(&status)),
+            Ok(status) => crate::subagent_lifetime::idle(&status),
             Err(error) => {
                 eprintln!(
                     "The stale-chat check could not read chat {}: {error}. It will try again at the next run.",
                     boblm_protocol::client::shown(id)
                 );
-                Ok(false)
+                false
             }
         }
     }
@@ -481,5 +475,122 @@ mod tests {
         assert_eq!(next.deleted, 1);
         assert!(h.deleted("10000000-0000-4000-8000-000000000009"));
         reopened.shutdown().await.unwrap();
+    }
+
+    fn real_now() -> i64 {
+        crate::schedule::now_ms()
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn state_summary_noise_never_keeps_a_chat_alive() {
+        let h = Harness::new(&[("10000000-0000-4000-8000-000000000011", BASE)]).await;
+        let child = "10000000-0000-4000-8000-000000000011";
+        h.store.set_archived(child, true).unwrap();
+        h.store.set_archived("root", true).unwrap();
+        let archived_at = h.last_activity(child).max(h.last_activity("root"));
+        // Every usage refresh appends one of these to every chat, archived ones included.
+        for id in [child, "root"] {
+            h.store
+                .record_event(
+                    id,
+                    "state_summary",
+                    json!({"turnActive":false}),
+                    archived_at + 10 * HOUR,
+                )
+                .unwrap();
+            h.store
+                .record_event(
+                    id,
+                    "agent_event",
+                    json!({"type":"usage"}),
+                    archived_at + 10 * HOUR,
+                )
+                .unwrap();
+        }
+        let now = archived_at + CHAT_AGE;
+        let check = h.app.run_stale_chat_check(now).await.unwrap();
+        assert_eq!((check.deleted, check.flagged), (1, 1));
+        assert!(h.deleted(child));
+        assert!(h.flagged("root"));
+        h.app.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_subagent_reopened_after_the_snapshot_is_not_deleted() {
+        let child = "10000000-0000-4000-8000-000000000012";
+        let h = Harness::new(&[(child, 1_000)]).await;
+        h.store.set_archived(child, true).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let cutoff = real_now(); // the sweep's snapshot: archived and stale at this cutoff
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(h.store.reader().unwrap().is_stale(child, cutoff).unwrap());
+        h.store.set_archived(child, false).unwrap(); // the parent reopens it mid-sweep
+        assert!(
+            !crate::app::delete_chat_if_stale(&h.app, child.into(), cutoff)
+                .await
+                .unwrap()
+        );
+        assert!(!h.deleted(child));
+        h.app.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_ping_accepted_after_the_snapshot_is_never_lost() {
+        let child = "10000000-0000-4000-8000-000000000013";
+        let h = Harness::new(&[(child, 1_000)]).await;
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let cutoff = real_now();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(h.store.reader().unwrap().is_stale(child, cutoff).unwrap());
+        let handle = h.app.handle(child).await.unwrap();
+        handle
+            .send("00000000-0000-4000-8000-0000000000aa", "one more thing")
+            .await
+            .unwrap();
+        assert!(
+            !crate::app::delete_chat_if_stale(&h.app, child.into(), cutoff)
+                .await
+                .unwrap()
+        );
+        assert!(!h.deleted(child));
+        let outstanding = h
+            .store
+            .reader()
+            .unwrap()
+            .outstanding_messages(child)
+            .unwrap();
+        assert_eq!(outstanding.len(), 1, "the accepted ping is still there");
+        // The chat still takes work, so the refused deletion released its reservation.
+        assert!(h.app.handle(child).await.unwrap().status().await.is_ok());
+        h.app.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_chat_kept_or_active_after_the_snapshot_is_not_flagged() {
+        let h = Harness::new(&[]).await;
+        let snapshot = h.last_activity("root") + CHAT_AGE;
+        h.store.set_kept("root", true, snapshot).unwrap(); // Keep lands during the run
+        assert!(
+            !h.store
+                .flag_for_review("root", snapshot, h.last_activity("root"))
+                .unwrap()
+        );
+        assert!(
+            h.store
+                .reader()
+                .unwrap()
+                .sessions()
+                .unwrap()
+                .iter()
+                .any(|s| s.id == "root" && s.kept && !s.review_flagged)
+        );
+        h.store.set_kept("root", false, snapshot).unwrap();
+        h.activity("root", snapshot + 1); // a message lands during the run
+        assert!(
+            !h.store
+                .flag_for_review("root", snapshot, h.last_activity("root") - 1)
+                .unwrap()
+        );
+        h.app.shutdown().await.unwrap();
     }
 }

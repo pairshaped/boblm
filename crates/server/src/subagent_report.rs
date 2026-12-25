@@ -379,6 +379,16 @@ impl App {
     }
 
     async fn fail_report(&self, report: &SubagentReport, error: &str) {
+        // A deleted subagent has nobody to report to and no record to attach a failure to;
+        // its pending reports are removed with it (ADR 0030), so a failure here is a race.
+        let (check, gone) = (self.store.clone(), report.child_session.clone());
+        let deleted = tokio::task::spawn_blocking(move || check.reader()?.session_deleted(&gone))
+            .await
+            .unwrap_or_else(|error| Err(boblm_store::Error::Io(std::io::Error::other(error))))
+            .unwrap_or(false);
+        if deleted {
+            return;
+        }
         let store = self.store.clone();
         let child = report.child_session.clone();
         let seq = report.result_seq;

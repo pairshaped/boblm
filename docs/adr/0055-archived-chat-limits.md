@@ -40,3 +40,5 @@ kind (`archive_limit`) so a persistent runner reports it the same way.
 
 The sidebar shows `Archived N of 100` once any chat is archived and marks it when the archive
 is full. The limit reaches the browser as `limits.archivedChatLimit` in the generated contract.
+
+A refusal for the per-root limit names that limit, like the total one does.

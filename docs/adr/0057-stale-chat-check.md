@@ -14,13 +14,39 @@ restart cannot run the check twice. A chat the run could not handle waits for th
 
 ## What counts as stale
 
-A chat's last activity is its newest stored event, or its creation time when it has none.
-Archiving and reopening are events, so an archived chat is stale a set time after it was
-archived. A handoff source (ADR 0054) is never a candidate: its own lifecycle deletes it.
+A chat's last activity is `sessions.activity_at`, or its creation time when that is later. A
+trigger on `events` keeps it up to date, so it is a constant-time read that never scans the
+events table, and it stays correct when a runner process that predates a release writes the
+event. Only real activity counts:
+
+- `message_appended`: an owner or peer message.
+- `agent_event` of type `assistant`, `user`, `result` or `command_lifecycle`: an agent turn and
+  the lifecycle acknowledgements of its messages.
+- `questions_changed`: a question asked, answered or set aside.
+- `archive_changed`: archiving and reopening. An archived chat is stale a set time after it was
+  archived.
+
+Everything else is noise and never counts: `state_summary` (appended to every chat on an account
+at each usage refresh and on every status change, archived chats included), `delivery_changed`,
+stream deltas, `usage`, `background_jobs`, `system`, and runner stop and start events.
+
+A handoff source (ADR 0054) is never a candidate: its own lifecycle deletes it.
 
 A chat with an unanswered owner question is skipped. An unarchived chat must also be quiet:
 no turn running, nothing queued, dispatching or uncertain, and no running job. A chat with a
 pending subagent report is not exempt.
+
+## Acting is atomic
+
+The check reads its candidates in one query and then acts on each one separately, so every action
+tests the chat again where it takes effect, with the same rules:
+
+- A subagent is deleted through the delete reservation (ADR 0030). After the chat is reserved,
+  which stops new work reaching it, the server tests staleness; the deleting transaction tests
+  it once more. A message, reopen, question or turn that arrived after the snapshot leaves the
+  chat in place with its queue intact.
+- A top-level chat is flagged by one statement that requires it to be unkept, unflagged, quiet
+  and still past the cutoff, so a Keep or a message that raced the check is never overwritten.
 
 ## Subagents are deleted
 

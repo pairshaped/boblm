@@ -1491,6 +1491,15 @@ async fn archiving_a_throwaway_chat_deletes_it_and_a_normal_chat_still_archives(
     .await;
     assert_eq!(status, StatusCode::OK, "{reply}");
     assert_eq!(reply["status"]["archived"], true);
+    // A retry after a lost reply answers the same way instead of failing.
+    let (status, reply) = command(
+        &router,
+        "archiveSession",
+        serde_json::json!({"sessionId":"temp"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["status"]["archived"], true);
     let (status, reply) = command(
         &router,
         "archiveSession",

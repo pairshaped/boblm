@@ -25,12 +25,12 @@ pub fn record_run(conn: impl MutationConnection, params: RecordRunParams) -> Res
     conn.execute(RECORD_RUN_SQL, params![params.now])
 }
 
-const CANDIDATES_SQL: &str = r"SELECT s.id, CASE WHEN s.root_session_id IS NOT NULL OR s.parent_session_id IS NOT NULL THEN 1 ELSE 0 END AS subagent,
+const CANDIDATES_SQL: &str = r"SELECT s.id,
+ CASE WHEN s.root_session_id IS NOT NULL OR s.parent_session_id IS NOT NULL THEN 1 ELSE 0 END AS subagent,
  s.archived, s.kept, s.review_flagged,
- COALESCE(MAX(e.created_at), s.created_at) AS last_activity
-FROM sessions s LEFT JOIN events e ON e.session = s.id
+ CAST(COALESCE(MAX(s.created_at, s.activity_at), 0) AS INTEGER) AS last_activity
+FROM sessions s
 WHERE NOT EXISTS (SELECT 1 FROM session_successors h WHERE h.source = s.id)
-GROUP BY s.id
 ORDER BY s.id";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,6 +70,48 @@ const SET_FLAG_SQL: &str =
 pub fn set_flag(conn: impl MutationConnection, params: SetFlagParams<'_>) -> Result<usize> {
     let conn = conn.as_connection();
     conn.execute(SET_FLAG_SQL, params![params.flagged, params.id])
+}
+
+#[derive(Debug)]
+pub struct FlagIfStaleParams<'a> {
+    pub id: &'a str,
+    pub cutoff: i64,
+}
+
+const FLAG_IF_STALE_SQL: &str = r"UPDATE sessions SET review_flagged = 1
+WHERE id = ?1 AND review_flagged = 0 AND kept = 0
+ AND root_session_id IS NULL AND parent_session_id IS NULL
+ AND MAX(created_at, activity_at) <= CAST(?2 AS INTEGER)
+ AND NOT EXISTS (SELECT 1 FROM session_successors h WHERE h.source = sessions.id)
+ AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.session = sessions.id AND q.retired = 0 AND q.answer IS NULL AND q.discuss_later = 0)
+ AND (archived = 1 OR NOT EXISTS (SELECT 1 FROM messages m WHERE m.session = sessions.id
+      AND m.delivery_state IN ('queued', 'dispatching', 'uncertain') AND m.expired_at IS NULL))";
+
+pub fn flag_if_stale(
+    conn: impl MutationConnection,
+    params: FlagIfStaleParams<'_>,
+) -> Result<usize> {
+    let conn = conn.as_connection();
+    conn.execute(FLAG_IF_STALE_SQL, params![params.id, params.cutoff])
+}
+
+#[derive(Debug)]
+pub struct StaleNowParams<'a> {
+    pub id: &'a str,
+    pub cutoff: i64,
+}
+
+const STALE_NOW_SQL: &str = r"SELECT COUNT(*) FROM sessions
+WHERE id = ?1 AND MAX(created_at, activity_at) <= CAST(?2 AS INTEGER)
+ AND NOT EXISTS (SELECT 1 FROM session_successors h WHERE h.source = sessions.id)
+ AND NOT EXISTS (SELECT 1 FROM questions q WHERE q.session = sessions.id AND q.retired = 0 AND q.answer IS NULL AND q.discuss_later = 0)
+ AND (archived = 1 OR NOT EXISTS (SELECT 1 FROM messages m WHERE m.session = sessions.id
+      AND m.delivery_state IN ('queued', 'dispatching', 'uncertain') AND m.expired_at IS NULL))";
+
+pub fn stale_now(conn: &Connection, params: StaleNowParams<'_>) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(STALE_NOW_SQL)?;
+    let rows = stmt.query_map(params![params.id, params.cutoff], |row| row.get(0))?;
+    rows.collect()
 }
 
 #[derive(Debug)]

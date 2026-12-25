@@ -38,11 +38,18 @@ DELETE FROM secret_requests WHERE session = @id;
 -- func: spawns
 DELETE FROM peer_spawn_requests WHERE request_id = @id OR caller = @id;
 
+-- func: reports
+DELETE FROM subagent_reports WHERE child_session = @id;
+
 -- func: list_events
 DELETE FROM session_list_events WHERE session = @id;
 
 -- func: receipt
-INSERT INTO deleted_sessions (id, deleted_by_session_id) VALUES (@id, @deleted_by_session_id);
+INSERT INTO deleted_sessions (id, deleted_by_session_id, throwaway)
+VALUES (@id, @deleted_by_session_id, (SELECT throwaway FROM sessions WHERE id = @id));
+
+-- func: deleted_throwaway
+SELECT throwaway FROM deleted_sessions WHERE id = @id;
 
 -- func: session
 DELETE FROM sessions WHERE id = @id;

@@ -17,6 +17,30 @@ impl Reader {
                 .flatten(),
         )
     }
+    /// True when the chat was deleted and had been a throwaway, so a retried archive request
+    /// on it can answer as the first one did (ADR 0056).
+    pub fn deleted_throwaway(&self, id: &str) -> Result<bool> {
+        Ok(
+            sql::deleted_throwaway(&self.conn, sql::DeletedThrowawayParams { id })?
+                .first()
+                .copied()
+                .unwrap_or(false),
+        )
+    }
+    /// Check the whole deletion set, the chat and its subagents, for anything that would refuse
+    /// the deletion, so the caller can stop before it stops an agent or removes a row.
+    pub fn check_deletion(&self, id: &str) -> Result<()> {
+        if self.session_deleted(id)? {
+            return Ok(());
+        }
+        deletable(&self.conn, id)?;
+        for subagent in sql::subagents(&self.conn, sql::SubagentsParams { id })? {
+            if !self.session_deleted(&subagent)? {
+                deletable(&self.conn, &subagent)?;
+            }
+        }
+        Ok(())
+    }
     pub fn deleted_uploads(&self) -> Result<Vec<String>> {
         Ok(sql::pending_uploads(&self.conn)?)
     }
@@ -34,6 +58,23 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+    /// Delete a chat only if it is still stale at `cutoff`, judged inside the deleting
+    /// transaction (ADR 0057). False, with nothing deleted, when a message, reopen, question or
+    /// other activity arrived since the caller last looked.
+    pub fn delete_session_if_stale(&self, id: &str, cutoff: i64) -> Result<bool> {
+        let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
+        let tx = conn.transaction()?;
+        if !crate::stale_chats::is_stale(&tx, id, cutoff)? {
+            return Ok(false);
+        }
+        let subagents = sql::subagents(&tx, sql::SubagentsParams { id })?;
+        delete_one(&tx, id, None)?;
+        for subagent in subagents {
+            delete_one(&tx, &subagent, None)?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
     /// Resolve within the caller's project and check the entire deletion set. The
     /// transaction that deletes the chats repeats these checks before committing.
@@ -86,16 +127,15 @@ impl Store {
     }
 }
 
-fn delete_one(tx: &rusqlite::Transaction<'_>, id: &str, actor: Option<&str>) -> Result<()> {
-    if !sql::was_deleted(tx, sql::WasDeletedParams { id })?.is_empty() {
-        return Ok(());
-    }
-    if sql::archived(tx, sql::ArchivedParams { id })?.is_empty() {
+/// Refuse a deletion that cannot proceed: the chat is mid-handoff or saving a credential. Every
+/// refusal is raised before any side effect, so a refused deletion changes nothing.
+fn deletable(conn: &rusqlite::Connection, id: &str) -> Result<()> {
+    if sql::archived(conn, sql::ArchivedParams { id })?.is_empty() {
         return Err(Error::ChatDeletion(
             "This chat does not exist. Reload the list if it is already gone.".into(),
         ));
     }
-    if sql::mid_handoff(tx, sql::MidHandoffParams { id })?
+    if sql::mid_handoff(conn, sql::MidHandoffParams { id })?
         .first()
         .copied()
         .flatten()
@@ -104,7 +144,7 @@ fn delete_one(tx: &rusqlite::Transaction<'_>, id: &str, actor: Option<&str>) -> 
     {
         return Err(Error::ChatDeletion("This chat is handing off to another provider right now. Wait for the handoff to finish, then delete it.".into()));
     }
-    if sql::saving_credentials(tx, sql::SavingCredentialsParams { id })?
+    if sql::saving_credentials(conn, sql::SavingCredentialsParams { id })?
         .first()
         .copied()
         .unwrap_or(0)
@@ -112,6 +152,14 @@ fn delete_one(tx: &rusqlite::Transaction<'_>, id: &str, actor: Option<&str>) -> 
     {
         return Err(Error::ChatDeletion("This chat is saving a credential. Wait for that operation to finish before deleting it.".into()));
     }
+    Ok(())
+}
+
+fn delete_one(tx: &rusqlite::Transaction<'_>, id: &str, actor: Option<&str>) -> Result<()> {
+    if !sql::was_deleted(tx, sql::WasDeletedParams { id })?.is_empty() {
+        return Ok(());
+    }
+    deletable(tx, id)?;
     // `subagent_grades` is deliberately not purged: a grade outlives its chat (ADR 0048).
     sql::queue_uploads(tx, sql::QueueUploadsParams { id })?;
     sql::attachments(tx, sql::AttachmentsParams { id })?;
@@ -121,6 +169,7 @@ fn delete_one(tx: &rusqlite::Transaction<'_>, id: &str, actor: Option<&str>) -> 
     sql::schedules(tx, sql::SchedulesParams { id })?;
     sql::secrets(tx, sql::SecretsParams { id })?;
     sql::spawns(tx, sql::SpawnsParams { id })?;
+    sql::reports(tx, sql::ReportsParams { id })?;
     sql::list_events(tx, sql::ListEventsParams { id })?;
     sql::receipt(
         tx,

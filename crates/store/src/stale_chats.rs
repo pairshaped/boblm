@@ -6,6 +6,20 @@ mod sql;
 use crate::{Reader, Result, Store};
 pub use sql::CandidatesRow as StaleCandidate;
 
+/// Whether an event is real activity in a chat: a message, a question, an archive or reopen, or
+/// an agent turn or lifecycle event. State summaries, delivery changes, usage and stream deltas
+/// are noise. The `record_chat_activity` trigger in migration 062 applies the same rule.
+pub(crate) fn is_activity(kind: &str, payload: &serde_json::Value) -> bool {
+    match kind {
+        "message_appended" | "questions_changed" | "archive_changed" => true,
+        "agent_event" => matches!(
+            payload["type"].as_str(),
+            Some("assistant" | "user" | "result" | "command_lifecycle")
+        ),
+        _ => false,
+    }
+}
+
 /// Clear a chat's review flag because it has new activity or was reopened. Called inside the
 /// transaction that records the event, so a flagged chat never shows stale review state.
 pub(crate) fn clear_flag(tx: &rusqlite::Transaction<'_>, id: &str, now: i64) -> Result<()> {
@@ -13,6 +27,16 @@ pub(crate) fn clear_flag(tx: &rusqlite::Transaction<'_>, id: &str, now: i64) -> 
         announce(tx, id, now)?;
     }
     Ok(())
+}
+
+/// Whether a chat is still stale at `cutoff`: no activity since, no unanswered question, not a
+/// handoff source, and, when unarchived, nothing outstanding in its queue.
+pub(crate) fn is_stale(conn: &rusqlite::Connection, id: &str, cutoff: i64) -> Result<bool> {
+    Ok(sql::stale_now(conn, sql::StaleNowParams { id, cutoff })?
+        .first()
+        .copied()
+        .unwrap_or(0)
+        > 0)
 }
 
 /// Tell every browser the chat's review flag or Keep changed.
@@ -30,6 +54,10 @@ fn announce(tx: &rusqlite::Transaction<'_>, id: &str, now: i64) -> Result<()> {
 }
 
 impl Reader {
+    /// Whether a chat is stale at `cutoff` right now (see `is_stale`).
+    pub fn is_stale(&self, id: &str, cutoff: i64) -> Result<bool> {
+        is_stale(&self.conn, id, cutoff)
+    }
     /// When the stale-chat check last ran, in Unix milliseconds.
     pub fn stale_check_last_run(&self) -> Result<Option<i64>> {
         Ok(sql::last_run(&self.conn)?.pop())
@@ -57,10 +85,13 @@ impl Store {
         tx.commit()?;
         Ok(due)
     }
-    /// Flag a chat for the owner's review. False when it was already flagged.
-    pub fn flag_for_review(&self, id: &str, now: i64) -> Result<bool> {
+    /// Flag a chat for the owner's review, judged in the flagging statement itself: it is
+    /// top-level, not kept, not already flagged, quiet, and has had no activity since `cutoff`.
+    /// False when any of that changed since the caller looked, so a Keep or a new message that
+    /// raced the check is never overwritten.
+    pub fn flag_for_review(&self, id: &str, now: i64, cutoff: i64) -> Result<bool> {
         self.change(id, now, |tx| {
-            Ok(sql::set_flag(tx, sql::SetFlagParams { id, flagged: true })? == 1)
+            Ok(sql::flag_if_stale(tx, sql::FlagIfStaleParams { id, cutoff })? == 1)
         })
     }
     /// The owner's Keep or Unkeep of a top-level chat. Keeping also clears the flag. False when

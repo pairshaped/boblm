@@ -67,8 +67,8 @@ pub(crate) fn append(
         },
     )?;
     // New activity, or a reopen, ends a pending stale-chat review (ADR 0057).
-    if matches!(kind, "message_appended" | "agent_event")
-        || (kind == "archive_changed" && payload["archived"] == false)
+    if crate::stale_chats::is_activity(kind, &payload)
+        && !(kind == "archive_changed" && payload["archived"] == true)
     {
         crate::stale_chats::clear_flag(tx, session, created_at)?;
     }

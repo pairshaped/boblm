@@ -787,6 +787,15 @@ impl Peers {
     ) -> CallToolResult {
         result(async {
             let id=args.session_id_prefix.unwrap_or(caller(&context)?);
+            // A retry after a throwaway was deleted gets the same answer as the first request.
+            let probe = id.trim().to_owned();
+            let gone = self.app.blocking("check whether the chat was deleted", move |store| {
+                let reader = store.reader()?;
+                Ok(reader.session_deleted(&probe)? && reader.deleted_throwaway(&probe)?)
+            }).await?;
+            if gone {
+                return Ok(serde_json::json!({"sessionId":id.trim(),"archived":false,"deleted":true,"historyRetained":false,"note":"This chat was a throwaway, so it was deleted instead of archived."}));
+            }
             let session=self.resolve(&id).await?;
             match self.app.archive_cascade(&session.id, true).await.map_err(|e|e.to_string())? {
                 crate::app::ArchiveOutcome::Archived => Ok(serde_json::json!({"sessionId":session.id,"archived":true,"historyRetained":true})),

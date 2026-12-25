@@ -175,6 +175,18 @@ pub fn spawns(conn: impl MutationConnection, params: SpawnsParams<'_>) -> Result
 }
 
 #[derive(Debug)]
+pub struct ReportsParams<'a> {
+    pub id: &'a str,
+}
+
+const REPORTS_SQL: &str = r"DELETE FROM subagent_reports WHERE child_session = ?1";
+
+pub fn reports(conn: impl MutationConnection, params: ReportsParams<'_>) -> Result<usize> {
+    let conn = conn.as_connection();
+    conn.execute(REPORTS_SQL, params![params.id])
+}
+
+#[derive(Debug)]
 pub struct ListEventsParams<'a> {
     pub id: &'a str,
 }
@@ -192,8 +204,8 @@ pub struct ReceiptParams<'a> {
     pub deleted_by_session_id: Option<&'a str>,
 }
 
-const RECEIPT_SQL: &str =
-    r"INSERT INTO deleted_sessions (id, deleted_by_session_id) VALUES (?1, ?2)";
+const RECEIPT_SQL: &str = r"INSERT INTO deleted_sessions (id, deleted_by_session_id, throwaway)
+VALUES (?1, ?2, (SELECT throwaway FROM sessions WHERE id = ?1))";
 
 pub fn receipt(conn: impl MutationConnection, params: ReceiptParams<'_>) -> Result<usize> {
     let conn = conn.as_connection();
@@ -201,6 +213,22 @@ pub fn receipt(conn: impl MutationConnection, params: ReceiptParams<'_>) -> Resu
         RECEIPT_SQL,
         params![params.id, params.deleted_by_session_id],
     )
+}
+
+#[derive(Debug)]
+pub struct DeletedThrowawayParams<'a> {
+    pub id: &'a str,
+}
+
+const DELETED_THROWAWAY_SQL: &str = r"SELECT throwaway FROM deleted_sessions WHERE id = ?1";
+
+pub fn deleted_throwaway(
+    conn: &Connection,
+    params: DeletedThrowawayParams<'_>,
+) -> Result<Vec<bool>> {
+    let mut stmt = conn.prepare_cached(DELETED_THROWAWAY_SQL)?;
+    let rows = stmt.query_map(params![params.id], |row| row.get(0))?;
+    rows.collect()
 }
 
 #[derive(Debug)]
