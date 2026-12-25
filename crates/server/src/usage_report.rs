@@ -16,6 +16,8 @@ struct TokenBucket {
     week: NaiveDate,
     provider: String,
     model: String,
+    /// The account that paid, named only where it changes the cost: `codex-api` or `codex-plan`.
+    account: Option<&'static str>,
     input_tokens: i64,
     cache_read_tokens: i64,
     cache_write_tokens: i64,
@@ -72,7 +74,8 @@ fn report_at(store: &Store, args: Args, now: DateTime<Utc>) -> Result<Value, Str
             format!("Could not read the allowance aggregate: {error}. Check the server database.")
         })?;
 
-    let mut buckets: BTreeMap<(NaiveDate, String, String), TokenBucket> = BTreeMap::new();
+    let mut buckets: BTreeMap<(NaiveDate, String, String, Option<&'static str>), TokenBucket> =
+        BTreeMap::new();
     for row in token_days {
         if provider.is_some_and(|wanted| wanted != row.provider)
             || model.is_some_and(|wanted| wanted != row.model)
@@ -81,12 +84,14 @@ fn report_at(store: &Store, args: Args, now: DateTime<Utc>) -> Result<Value, Str
         }
         let day = timestamp_day(row.created_at, zone)?;
         let week = day - Duration::days(i64::from(day.weekday().num_days_from_monday()));
+        let account = account_label(&row.provider, row.account_key.as_deref());
         let bucket = buckets
-            .entry((week, row.provider.clone(), row.model.clone()))
+            .entry((week, row.provider.clone(), row.model.clone(), account))
             .or_insert(TokenBucket {
                 week,
                 provider: row.provider,
                 model: row.model,
+                account,
                 input_tokens: 0,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
@@ -114,6 +119,7 @@ fn report_at(store: &Store, args: Args, now: DateTime<Utc>) -> Result<Value, Str
                 "provider": bucket.provider,
                 "model": bucket.model,
                 "modelLabel": boblm_tuning::model_display(&bucket.model),
+                "account": bucket.account,
                 "inputTokens": input,
                 "cacheReadTokens": cached,
                 "cacheWriteTokens": cache_write,
@@ -127,6 +133,17 @@ fn report_at(store: &Store, args: Args, now: DateTime<Utc>) -> Result<Value, Str
                 let cost = (input as f64 * price.cost_input
                     + cached as f64 * price.cost_cache_read
                     + bucket.output_tokens as f64 * price.cost_output)
+                    / 1_000_000.0;
+                value["estimatedCostUsd"] = json!(round6(cost));
+            }
+            // Only pay-per-token accounts have a dollar cost; a plan's price is its subscription.
+            if bucket.account.is_some_and(is_api_account)
+                && let Some(price) = boblm_tuning::api_price(&bucket.provider, &bucket.model)
+            {
+                let cost = (input as f64 * price.input
+                    + cached as f64 * price.cached_input
+                    + cache_write as f64 * price.cache_write
+                    + bucket.output_tokens as f64 * price.output)
                     / 1_000_000.0;
                 value["estimatedCostUsd"] = json!(round6(cost));
             }
@@ -198,12 +215,39 @@ fn report_at(store: &Store, args: Args, now: DateTime<Utc>) -> Result<Value, Str
         "models": models,
         "allowanceDaily": allowance,
         "notes": [
-            "Claude and Codex are subscription plans, so their token groups have no dollar estimate.",
+            "Claude and Codex plans are subscriptions, so their token groups have no dollar estimate. Rows whose account is claude-api-a, claude-api-b or codex-api are billed per token and carry estimatedCostUsd.",
+            "account is codex-plan or codex-api on Codex rows, claude-api-a, claude-api-b or claude-plan (both plans) on Claude rows, and null on Pi rows. API estimates use the published Standard rates in API_PRICES in the tuning crate and are floors: longer prompts, fast speeds and 1-hour cache writes cost more, and a model with no listed price has no estimate. Calls of chats deleted before their account was recorded count as the plan.",
             "Pi cost uses each provider's cost prices in PI_PROVIDERS; cache writes have no separate published price and contribute nothing.",
             "allowanceDaily is the last weekly reading per account per day. dailyConsumedPercent is null when the previous calendar day is missing, the reset window changed, or usage dropped inside the window.",
             "Codex token counts come from thread/tokenUsage/updated; events recorded before this report existed have no Codex token breakdown."
         ]
     }))
+}
+
+/// The account a usage row's cost belongs to: every Claude and Codex account, with the plan
+/// accounts of one provider merged. Pi bills by model, so it has none.
+fn account_label(provider: &str, account_key: Option<&str>) -> Option<&'static str> {
+    use boblm_tuning::*;
+    match provider {
+        "codex" if account_key == Some(CODEX_ACCOUNT_KEY_API) => Some(CODEX_ACCOUNT_KEY_API),
+        "codex" => Some(CODEX_ACCOUNT_KEY_PLAN),
+        "claude" => match account_key {
+            Some(CLAUDE_ACCOUNT_KEY_API_A) => Some(CLAUDE_ACCOUNT_KEY_API_A),
+            Some(CLAUDE_ACCOUNT_KEY_API_B) => Some(CLAUDE_ACCOUNT_KEY_API_B),
+            _ => Some("claude-plan"),
+        },
+        _ => None,
+    }
+}
+
+fn is_api_account(account: &str) -> bool {
+    use boblm_tuning::*;
+    [
+        CODEX_ACCOUNT_KEY_API,
+        CLAUDE_ACCOUNT_KEY_API_A,
+        CLAUDE_ACCOUNT_KEY_API_B,
+    ]
+    .contains(&account)
 }
 
 fn parse_date(what: &str, value: &str) -> Result<NaiveDate, String> {
@@ -313,5 +357,90 @@ mod tests {
                 - midnight(parse_date("day", "2026-03-08").unwrap(), zone).unwrap(),
             23 * 60 * 60 * 1000
         );
+    }
+
+    #[test]
+    fn codex_api_rows_are_separate_from_the_plan_and_carry_an_estimated_cost() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("usage-api.sqlite")).unwrap();
+        store.create_session("anchor", "/fake", 1).unwrap();
+        let project = store
+            .reader()
+            .unwrap()
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find_map(|session| session.project_id)
+            .unwrap();
+        for (id, account) in [
+            ("api-chat", Some(boblm_tuning::CODEX_ACCOUNT_KEY_API)),
+            ("plan-chat", None),
+        ] {
+            store
+                .create_session_in(boblm_store::NewSession {
+                    id,
+                    project_id: &project,
+                    name: "",
+                    agent: "codex",
+                    model: boblm_tuning::MODEL_GPT_6_LUNA,
+                    effort: None,
+                    speed: None,
+                    created_at: 2,
+                })
+                .unwrap();
+            if let Some(account) = account {
+                store.set_claude_account_key(id, account).unwrap();
+            }
+            store
+                .record_event(
+                    id,
+                    "agent_event",
+                    json!({"type":"token_usage","model":"gpt-6-luna","input_tokens":1_000_000,
+                        "cached_input_tokens":2_000_000,"cache_write_input_tokens":0,"output_tokens":500_000}),
+                    at("2026-11-03T15:00:00Z").timestamp_millis(),
+                )
+                .unwrap();
+        }
+        let result = report_at(&store, args(None, None), at("2026-11-04T15:00:00Z")).unwrap();
+        let rows = result["models"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let row = |account: &str| rows.iter().find(|row| row["account"] == account).unwrap();
+        // 1M uncached input at $0.10, 2M cached at $0.01 and 0.5M output at $0.50.
+        assert_eq!(row("codex-api")["estimatedCostUsd"], 0.37);
+        assert_eq!(row("codex-api")["inputTokens"], 1_000_000);
+        assert!(row("codex-plan").get("estimatedCostUsd").is_none());
+        assert_eq!(row("codex-plan")["inputTokens"], 1_000_000);
+    }
+
+    #[test]
+    fn claude_api_rows_carry_a_cost_and_claude_plan_rows_do_not() {
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path().join("usage-claude-api.sqlite")).unwrap();
+        for (id, account) in [
+            ("api-chat", Some(boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A)),
+            ("plan-chat", Some(boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_B)),
+        ] {
+            store.create_session(id, "/fake", 1).unwrap();
+            if let Some(account) = account {
+                store.set_claude_account_key(id, account).unwrap();
+            }
+            store
+                .record_event(
+                    id,
+                    "agent_event",
+                    json!({"type":"assistant","message":{"id":"m","model":"claude-sonnet-5-5","usage":{
+                        "input_tokens":1_000_000,"cache_read_input_tokens":1_000_000,
+                        "cache_creation_input_tokens":1_000_000,"output_tokens":1_000_000}}}),
+                    at("2026-11-03T15:00:00Z").timestamp_millis(),
+                )
+                .unwrap();
+        }
+        let result = report_at(&store, args(None, None), at("2026-11-04T15:00:00Z")).unwrap();
+        let rows = result["models"].as_array().unwrap();
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let row = |account: &str| rows.iter().find(|row| row["account"] == account).unwrap();
+        // $2 input + $0.10 cache read + $2.50 cache write + $10 output, per million tokens.
+        assert_eq!(row("claude-api-a")["estimatedCostUsd"], 14.6);
+        assert!(row("claude-plan").get("estimatedCostUsd").is_none());
     }
 }

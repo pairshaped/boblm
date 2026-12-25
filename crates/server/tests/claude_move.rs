@@ -521,6 +521,22 @@ async fn only_enabled_claude_plan_destinations_for_claude_plan_chats_are_accepte
 }
 
 #[tokio::test]
+async fn a_chat_started_on_an_explicit_account_is_never_moved() {
+    let h = Harness::new().await;
+    h.settle("s");
+    rusqlite::Connection::open(h._dir.path().join("move.sqlite"))
+        .unwrap()
+        .execute("UPDATE sessions SET account_pinned = 1 WHERE id = 's'", [])
+        .unwrap();
+    let (status, reply) = h.move_to("s", A).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{reply}");
+    assert!(message(&reply).contains("explicit account"), "{reply}");
+    assert!(message(&reply).contains("Nothing was changed"), "{reply}");
+    h.assert_unmoved("s", B);
+    assert!(h.factory.copies.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn a_failed_copy_keeps_the_source_account_and_leaves_the_chat_usable() {
     let mut h = Harness::new().await;
     h.run_a_turn("00000000-0000-4000-8000-000000000001").await;

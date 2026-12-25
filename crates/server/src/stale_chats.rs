@@ -205,6 +205,7 @@ mod tests {
                     working_directory: None,
                     account_key: None,
                     throwaway: false,
+                    account_pinned: false,
                 })
                 .unwrap();
             self.store.transition(id, "queued", "started").unwrap();

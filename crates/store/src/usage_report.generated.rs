@@ -89,7 +89,7 @@ pub struct TokenCallsParams {
     pub until: i64,
 }
 
-const TOKEN_CALLS_SQL: &str = r"SELECT provider, model, COALESCE(created_at, 0) AS created_at, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens
+const TOKEN_CALLS_SQL: &str = r"SELECT provider, model, account_key, COALESCE(created_at, 0) AS created_at, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens
 FROM usage_model_call
 WHERE created_at IS NOT NULL AND created_at >= ?1 AND created_at < ?2
 ORDER BY created_at";
@@ -98,6 +98,7 @@ ORDER BY created_at";
 pub struct TokenCallsRow {
     pub provider: String,
     pub model: String,
+    pub account_key: Option<String>,
     pub created_at: i64,
     pub input_tokens: i64,
     pub cache_read_tokens: i64,
@@ -111,11 +112,12 @@ pub fn token_calls(conn: &Connection, params: TokenCallsParams) -> Result<Vec<To
         Ok(TokenCallsRow {
             provider: row.get(0)?,
             model: row.get(1)?,
-            created_at: row.get(2)?,
-            input_tokens: row.get(3)?,
-            cache_read_tokens: row.get(4)?,
-            cache_write_tokens: row.get(5)?,
-            output_tokens: row.get(6)?,
+            account_key: row.get(2)?,
+            created_at: row.get(3)?,
+            input_tokens: row.get(4)?,
+            cache_read_tokens: row.get(5)?,
+            cache_write_tokens: row.get(6)?,
+            output_tokens: row.get(7)?,
         })
     })?;
     rows.collect()

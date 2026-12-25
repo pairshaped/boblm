@@ -94,6 +94,7 @@ async fn fixture() -> Fixture {
                 working_directory: None,
                 account_key: account.map(str::to_owned),
                 throwaway: false,
+                account_pinned: false,
             })
             .unwrap();
     }

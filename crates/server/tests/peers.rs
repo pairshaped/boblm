@@ -123,6 +123,7 @@ async fn list_peers_labels_subagents_and_archiving_a_root_cascades() {
             working_directory: None,
             account_key: None,
             throwaway: false,
+            account_pinned: false,
         })
         .unwrap();
     let token = "peer-test-owner-token-only";
@@ -1048,6 +1049,7 @@ async fn a_parent_reopens_its_own_archived_subagent_but_another_chat_cannot() {
             working_directory: None,
             account_key: None,
             throwaway: false,
+            account_pinned: false,
         })
         .unwrap();
     store.transition(child, "queued", "started").unwrap();
@@ -1166,6 +1168,7 @@ async fn the_root_reports_subagent_state_and_answers_its_questions() {
             working_directory: None,
             account_key: None,
             throwaway: false,
+            account_pinned: false,
         })
         .unwrap();
     store.transition(child, "queued", "started").unwrap();
@@ -2672,6 +2675,7 @@ async fn a_subagent_asking_for_a_reviewer_is_told_to_message_its_parent() {
             working_directory: None,
             account_key: None,
             throwaway: false,
+            account_pinned: false,
         })
         .unwrap();
     let (inputs, _received) = tokio::sync::mpsc::unbounded_channel();
@@ -3064,6 +3068,7 @@ async fn retired_grunt_sessions_and_receipts_still_load_and_display() {
             working_directory: None,
             account_key: None,
             throwaway: false,
+            account_pinned: false,
         })
         .unwrap();
     let saved = store

@@ -65,6 +65,110 @@ pub const ACK_DEADLINE_DURING_COMPACTION: Duration = Duration::from_secs(300);
 pub const ANTHROPIC_API_CREDIT_RESET_DAY_A: u32 = 27;
 /// Account B's monthly Claude Platform API credit grant day (UTC), as the owner recalls it.
 pub const ANTHROPIC_API_CREDIT_RESET_DAY_B: u32 = 7;
+/// Estimated price of one model on a pay-per-token API account, in US dollars per million
+/// tokens. A row matches a recorded model when it equals one of `aliases`, or contains one of
+/// `id_parts` (a dated or versioned model ID).
+pub struct ApiPrice {
+    /// The agent whose usage rows this price applies to: `claude` or `codex`.
+    pub agent: &'static str,
+    pub aliases: &'static [&'static str],
+    pub id_parts: &'static [&'static str],
+    pub input: f64,
+    pub cached_input: f64,
+    pub cache_write: f64,
+    pub output: f64,
+}
+
+/// Published Standard API prices, read on 2026-12-25 from
+/// <https://developers.openai.com/api/docs/pricing> (OpenAI, requests up to 272,000 input tokens,
+/// cache write is the 30-minute rate) and
+/// <https://platform.claude.com/docs/en/about-claude/pricing> (Anthropic, global routing, cache
+/// write is the 5-minute rate, Haiku 5.5 is the up-to-100,000-token prompt tier). They are
+/// floors: a longer request, Fast or Priority speed, or a 1-hour cache write costs more. A
+/// model with no row here gets no estimate. Update a row when its source page changes.
+pub const API_PRICES: &[ApiPrice] = &[
+    ApiPrice {
+        agent: "claude",
+        aliases: &[MODEL_FABLE],
+        id_parts: &["fable-5-2"],
+        input: 8.0,
+        cached_input: 0.20,
+        cache_write: 10.0,
+        output: 40.0,
+    },
+    ApiPrice {
+        agent: "claude",
+        aliases: &[MODEL_HAIKU],
+        id_parts: &["haiku-5-5"],
+        input: 0.10,
+        cached_input: 0.01,
+        cache_write: 0.125,
+        output: 0.50,
+    },
+    ApiPrice {
+        agent: "claude",
+        aliases: &[MODEL_OPUS],
+        id_parts: &["opus-5-5", "opus-5-6"],
+        input: 4.0,
+        cached_input: 0.20,
+        cache_write: 5.0,
+        output: 20.0,
+    },
+    ApiPrice {
+        agent: "claude",
+        aliases: &[MODEL_SONNET],
+        id_parts: &["sonnet-5-5", "sonnet-5-6"],
+        input: 2.0,
+        cached_input: 0.10,
+        cache_write: 2.50,
+        output: 10.0,
+    },
+    ApiPrice {
+        agent: "codex",
+        aliases: &[MODEL_GPT_6_1_TERRA],
+        id_parts: &[],
+        input: 1.0,
+        cached_input: 0.05,
+        cache_write: 1.25,
+        output: 5.0,
+    },
+    ApiPrice {
+        agent: "codex",
+        aliases: &[MODEL_GPT_6_2_SOL],
+        id_parts: &[],
+        input: 2.0,
+        cached_input: 0.10,
+        cache_write: 2.50,
+        output: 10.0,
+    },
+    ApiPrice {
+        agent: "codex",
+        aliases: &[MODEL_GPT_6_3_ASTRA],
+        id_parts: &[],
+        input: 8.0,
+        cached_input: 0.40,
+        cache_write: 10.0,
+        output: 40.0,
+    },
+    ApiPrice {
+        agent: "codex",
+        aliases: &[MODEL_GPT_6_LUNA],
+        id_parts: &[],
+        input: 0.10,
+        cached_input: 0.01,
+        cache_write: 0.125,
+        output: 0.50,
+    },
+];
+
+/// The estimated API price of a recorded model, if `API_PRICES` has one.
+pub fn api_price(agent: &str, model: &str) -> Option<&'static ApiPrice> {
+    API_PRICES.iter().find(|price| {
+        price.agent == agent
+            && (price.aliases.contains(&model)
+                || price.id_parts.iter().any(|part| model.contains(part)))
+    })
+}
 /// Most archived chats the server keeps, across every project and counting subagents. Archiving
 /// past it is refused (ADR 0055). Contract: the browser shows the count against this limit.
 pub const ARCHIVED_CHAT_LIMIT: usize = archived_chat_limit!();
@@ -394,16 +498,51 @@ pub fn provider_group(
     account_key: Option<&str>,
 ) -> Option<ProviderGroup> {
     match (agent, model, account_key) {
-        ("codex", MODEL_GPT_6_LUNA, Some(CODEX_ACCOUNT_KEY_API)) => Some(ProviderGroup::LunaApi),
+        ("codex", _, Some(CODEX_ACCOUNT_KEY_API)) => Some(ProviderGroup::LunaApi),
         ("codex", _, None | Some(CODEX_ACCOUNT_KEY_PLAN)) => Some(ProviderGroup::CodexPlan),
-        ("claude", MODEL_HAIKU, Some(CLAUDE_ACCOUNT_KEY_API_A)) => Some(ProviderGroup::HaikuApiA),
-        ("claude", MODEL_HAIKU, Some(CLAUDE_ACCOUNT_KEY_API_B)) => Some(ProviderGroup::HaikuApiB),
+        ("claude", _, Some(CLAUDE_ACCOUNT_KEY_API_A)) => Some(ProviderGroup::HaikuApiA),
+        ("claude", _, Some(CLAUDE_ACCOUNT_KEY_API_B)) => Some(ProviderGroup::HaikuApiB),
         ("claude", _, None | Some(CLAUDE_ACCOUNT_KEY_PLAN_A)) => Some(ProviderGroup::ClaudePlanA),
         ("claude", _, Some(CLAUDE_ACCOUNT_KEY_PLAN_B)) => Some(ProviderGroup::ClaudePlanB),
         ("pi", MODEL_DEEPSEEK_V41_FLASH, _) => Some(ProviderGroup::DsfApi),
         ("pi", MODEL_DEEPSEEK_V41_FLASH_FIREWORKS, _) => Some(ProviderGroup::DsfFireworks),
         _ => None,
     }
+}
+
+/// Accounts that can run `model` for an explicit `account` on `spawn_peer`: each Claude plan
+/// and API account, the Codex plan and OpenAI API accounts, and the one provider behind a Pi
+/// model. Empty for a model the catalog does not offer.
+pub fn explicit_accounts(model: &str) -> Vec<&'static str> {
+    let Some(spec) = MODELS.iter().find(|spec| spec.id == model) else {
+        return Vec::new();
+    };
+    match spec.agent {
+        "claude" => vec![
+            CLAUDE_ACCOUNT_KEY_PLAN_A,
+            CLAUDE_ACCOUNT_KEY_PLAN_B,
+            CLAUDE_ACCOUNT_KEY_API_A,
+            CLAUDE_ACCOUNT_KEY_API_B,
+        ],
+        "codex" => vec![CODEX_ACCOUNT_KEY_PLAN, CODEX_ACCOUNT_KEY_API],
+        "pi" if model == MODEL_DEEPSEEK_V41_FLASH => vec![AccountKind::DeepSeek.as_str()],
+        "pi" => vec![AccountKind::Fireworks.as_str()],
+        _ => Vec::new(),
+    }
+}
+
+/// Why `account` cannot run `model`, naming the accounts that can, or `None` when it can.
+/// `quoted` is the caller's value already cut and quoted for display (`shown` in the protocol
+/// crate, which this crate cannot reach).
+pub fn explicit_account_rejection(model: &str, account: &str, quoted: &str) -> Option<String> {
+    let valid = explicit_accounts(model);
+    (!valid.contains(&account)).then(|| {
+        format!(
+            "The account {} cannot run {model}. Accounts that can: {}. Name one of them, or omit account for normal routing.",
+            quoted,
+            valid.join(", ")
+        )
+    })
 }
 
 /// Model ID for DeepSeek V4.1 Flash 1214, used by Pi for explicit-model chats.
@@ -847,5 +986,48 @@ mod limit_prompt_tests {
             "for {} hours",
             STALE_SUBAGENT_AGE.as_secs() / 3600
         )));
+    }
+}
+
+#[cfg(test)]
+mod explicit_account_tests {
+    use super::*;
+
+    #[test]
+    fn every_catalog_model_has_an_account_and_a_mismatch_lists_the_valid_ones() {
+        for spec in MODELS {
+            let accounts = explicit_accounts(spec.id);
+            assert!(!accounts.is_empty(), "{}", spec.id);
+            for account in &accounts {
+                assert_eq!(explicit_account_rejection(spec.id, account, account), None);
+            }
+        }
+        assert_eq!(
+            explicit_accounts(MODEL_GPT_6_LUNA),
+            [CODEX_ACCOUNT_KEY_PLAN, CODEX_ACCOUNT_KEY_API]
+        );
+        let refusal = explicit_account_rejection(MODEL_SONNET, CODEX_ACCOUNT_KEY_API, "x").unwrap();
+        assert!(refusal.contains(CLAUDE_ACCOUNT_KEY_PLAN_B), "{refusal}");
+        assert!(explicit_accounts("not-a-model").is_empty());
+    }
+
+    #[test]
+    fn api_prices_match_aliases_and_versioned_ids_only() {
+        let price = |agent, model| api_price(agent, model).map(|price| price.input);
+        assert_eq!(price("codex", MODEL_GPT_6_LUNA), Some(0.10));
+        assert_eq!(price("claude", MODEL_SONNET), Some(2.0));
+        assert_eq!(price("claude", "claude-sonnet-5-6"), Some(2.0));
+        assert_eq!(price("claude", "claude-opus-5-5-20261201"), Some(4.0));
+        assert_eq!(price("claude", "claude-fable-5-2"), Some(8.0));
+        // An older version has a different price, so it gets no estimate rather than a wrong one.
+        assert_eq!(price("claude", "claude-fable-5-1"), None);
+        assert_eq!(price("claude", "claude-sonnet-4-6"), None);
+        assert_eq!(price("codex", "claude-sonnet-5-6"), None);
+        assert_eq!(price("pi", MODEL_DEEPSEEK_V41_FLASH), None);
+        // Every catalog model that an API account can bill has a price, except the DeepSeek
+        // models, which Pi prices itself.
+        for spec in MODELS.iter().filter(|spec| spec.agent != "pi") {
+            assert!(api_price(spec.agent, spec.id).is_some(), "{}", spec.id);
+        }
     }
 }

@@ -328,6 +328,15 @@ impl Reader {
 }
 
 impl Reader {
+    /// Whether the chat was started on an explicit account and stays there. A missing chat is not.
+    pub fn is_account_pinned(&self, id: &str) -> Result<bool> {
+        Ok(
+            sql::is_account_pinned(&self.conn, sql::IsAccountPinnedParams { id })?
+                .first()
+                .copied()
+                .unwrap_or(false),
+        )
+    }
     /// Whether the chat is deleted instead of archived. A missing chat is not.
     pub fn is_throwaway(&self, id: &str) -> Result<bool> {
         Ok(

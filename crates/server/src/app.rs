@@ -192,6 +192,8 @@ pub struct App {
     /// Held while a due occurrence is settled and while a schedule is cancelled.
     pub(crate) schedule_claim: tokio::sync::Mutex<()>,
     claude_accounts: std::sync::Mutex<crate::claude_account::EnabledAccounts>,
+    /// Test seam: overrides whether an explicit API account's key can be read.
+    api_keys_for_tests: std::sync::Mutex<Option<bool>>,
     role_subagents_enabled: std::sync::atomic::AtomicBool,
     subagent_grading_enabled: std::sync::atomic::AtomicBool,
     pub(crate) subagent_prune_at: std::sync::atomic::AtomicI64,
@@ -241,6 +243,7 @@ impl App {
                 boblm_tuning::SUBAGENT_GRADING_ENABLED,
             ),
             claude_accounts: std::sync::Mutex::new(Default::default()),
+            api_keys_for_tests: std::sync::Mutex::new(None),
             subagent_prune_at: std::sync::atomic::AtomicI64::new(0),
         }))
     }
@@ -263,6 +266,86 @@ impl App {
             .lock()
             .unwrap_or_else(|error| error.into_inner()) =
             crate::claude_account::EnabledAccounts { plan, api };
+    }
+
+    /// Test seam: `Some(available)` replaces reading an API account's key from SOPS.
+    #[doc(hidden)]
+    pub fn set_api_keys_available_for_tests(&self, available: Option<bool>) {
+        *self
+            .api_keys_for_tests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = available;
+    }
+
+    /// The hard limits on an explicit account: it must be enabled and configured, and an API
+    /// account needs a readable key. Policy that shapes regular routing (plan allowance
+    /// cutoffs, API headroom, routing flags, exhaustion marks) does not apply (ADR 0058).
+    pub(crate) async fn check_explicit_account(
+        &self,
+        model: &str,
+        account: &str,
+    ) -> Result<(), String> {
+        use boblm_tuning::*;
+        let enabled = self.claude_accounts();
+        let claude = [
+            CLAUDE_ACCOUNT_KEY_PLAN_A,
+            CLAUDE_ACCOUNT_KEY_PLAN_B,
+            CLAUDE_ACCOUNT_KEY_API_A,
+            CLAUDE_ACCOUNT_KEY_API_B,
+        ]
+        .contains(&account);
+        if claude && !enabled.plan.contains(&account) && !enabled.api.contains(&account) {
+            return Err(format!(
+                "The Claude account {account} is not enabled on this server. Enabled accounts: {}. Name one of those, or omit account for normal routing.",
+                enabled
+                    .plan
+                    .iter()
+                    .chain(enabled.api)
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+        }
+        if [CODEX_ACCOUNT_KEY_PLAN, CODEX_ACCOUNT_KEY_API].contains(&account)
+            && boblm_codex_driver::account::home_for_key(account).is_none()
+        {
+            return Err(format!(
+                "The Codex account {account} has no home configured in CODEX_ACCOUNT_HOMES in crates/tuning. Configure it, or omit account for normal routing."
+            ));
+        }
+        let pi = pi_provider(model);
+        let keyed = pi.is_some()
+            || [
+                CODEX_ACCOUNT_KEY_API,
+                CLAUDE_ACCOUNT_KEY_API_A,
+                CLAUDE_ACCOUNT_KEY_API_B,
+            ]
+            .contains(&account);
+        if !keyed {
+            return Ok(());
+        }
+        let forced = *self
+            .api_keys_for_tests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let outcome = match forced {
+            Some(true) => Ok(()),
+            Some(false) => Err("The test key is unavailable.".to_owned()),
+            None if let Some(provider) = pi => {
+                // The same entry `pi::spawn` extracts for the model's own provider.
+                let key = vec![provider.api_key_env.to_owned()];
+                crate::secrets::read_secret(PI_SOPS_FILE, &key, std::path::Path::new("/"))
+                    .await
+                    .map(drop)
+            }
+            None if account == CODEX_ACCOUNT_KEY_API => {
+                crate::web::openai_api_key().await.map(drop)
+            }
+            None => crate::claude_account::api_key(account).await.map(drop),
+        };
+        outcome.map_err(|error| {
+            format!("The API key for {account} is not available: {error} The chat was not started. Fix the key, or omit account for normal routing.")
+        })
     }
 
     pub(crate) fn subagent_grading_enabled(&self) -> bool {

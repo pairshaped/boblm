@@ -249,6 +249,7 @@ mod tests {
             working_directory: None,
             account_key: None,
             throwaway: false,
+            account_pinned: false,
         };
         store.writer.lock().unwrap().execute_batch("CREATE TRIGGER fail_spawn BEFORE INSERT ON events WHEN NEW.kind = 'message_appended' BEGIN SELECT RAISE(ABORT, 'fixture spawn failure'); END;").unwrap();
         assert!(store.spawn_peer(request()).is_err());

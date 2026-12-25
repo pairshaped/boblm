@@ -15,3 +15,7 @@ _Avoid_: Closed chat, inactive chat
 **Mid-turn**:
 A chat whose agent is working on a turn right now.
 _Avoid_: Active, running, busy, thinking
+
+**Explicit account**:
+The account an agent names in `spawn_peer` to place a chat exactly there. The chat is pinned: no fallback, no account move, no handoff (ADR 0058).
+_Avoid_: Preferred account, routing hint

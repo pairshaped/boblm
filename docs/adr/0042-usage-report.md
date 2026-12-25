@@ -13,7 +13,9 @@ Toronto time. Each group reports uncached input tokens, cache read tokens, cache
 tokens, output tokens, cache hit rate, model call count, and, for Pi only, an
 estimated cost in US dollars. Cache hit rate is cache reads divided by uncached
 input plus cache reads plus cache writes. Claude and Codex run on subscription
-plans, so their groups carry token counts and no dollar figure.
+plans, so their groups carry token counts and no dollar figure, except rows on a pay-per-token
+account (`codex-api`, `claude-api-a`, `claude-api-b`), which carry an estimate from
+`API_PRICES` (ADR 0058). Every Claude and Codex row names its `account`.
 
 Pi cost uses `PI_MODEL_COST_INPUT`, `PI_MODEL_COST_CACHE_READ` and
 `PI_MODEL_COST_OUTPUT` from the tuning crate, per million tokens. DeepInfra does

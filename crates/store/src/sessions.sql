@@ -15,6 +15,12 @@ UPDATE sessions SET archived = @archived WHERE id = @id;
 -- func: set_throwaway
 UPDATE sessions SET throwaway = @throwaway WHERE id = @id;
 
+-- func: set_account_pinned
+UPDATE sessions SET account_pinned = @account_pinned WHERE id = @id;
+
+-- func: is_account_pinned
+SELECT account_pinned FROM sessions WHERE id = @id;
+
 -- func: is_throwaway
 SELECT throwaway FROM sessions WHERE id = @id;
 

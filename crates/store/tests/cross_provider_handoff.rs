@@ -208,6 +208,7 @@ fn cross_provider_parent_and_child_cut_over_concurrently_and_forward_after_pruni
             root_session_id: Some("parent".into()),
             working_directory: Some("/tmp/elsewhere".into()),
             throwaway: false,
+            account_pinned: false,
         })
         .unwrap();
     store.transition("child", "queued", "started").unwrap();

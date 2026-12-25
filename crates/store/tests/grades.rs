@@ -34,6 +34,7 @@ fn store_with_subagent(role: &str, resolved: Option<&str>) -> (tempfile::TempDir
             working_directory: None,
             account_key: Some("codex-api".into()),
             throwaway: false,
+            account_pinned: false,
         })
         .unwrap();
     (temp, store)
@@ -145,6 +146,7 @@ fn only_the_parent_root_or_spawner_may_grade() {
             working_directory: None,
             account_key: None,
             throwaway: false,
+            account_pinned: false,
         })
         .unwrap();
     store.create_session("other", "/project", 1).unwrap();
@@ -187,6 +189,7 @@ fn the_root_of_a_subagent_may_grade_it() {
             working_directory: None,
             account_key: None,
             throwaway: false,
+            account_pinned: false,
         })
         .unwrap();
     // The spawn receipt names "middle" as the caller; "root" qualifies only through root_session_id.

@@ -56,6 +56,7 @@ fn subagent(store: &Store, project: &str, root: &str, id: &str, throwaway: bool)
             working_directory: None,
             account_key: None,
             throwaway,
+            account_pinned: false,
         })
         .unwrap();
 }

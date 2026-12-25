@@ -281,6 +281,7 @@ mod tests {
                 working_directory: None,
                 account_key: None,
                 throwaway: false,
+                account_pinned: false,
             };
             self.store.spawn_peer(request()).unwrap();
             self.app.spawn_peer(request()).await.unwrap();

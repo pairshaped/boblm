@@ -187,6 +187,14 @@ pub fn handoff_target(
     if enabled.len() < 2 {
         return Ok(None);
     }
+    // A chat started on an explicit account stays there (ADR 0058).
+    if store
+        .reader()
+        .and_then(|reader| reader.is_account_pinned(&session.id))
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(None);
+    }
     let key = session
         .account_key
         .as_deref()
@@ -602,6 +610,36 @@ mod routing_tests {
                 observed,
             )
             .unwrap();
+    }
+
+    #[test]
+    fn a_pinned_chat_never_moves_even_when_its_account_has_run_out() {
+        let (dir, store, _) = setup();
+        let enabled = &[CLAUDE_ACCOUNT_KEY_PLAN_A, CLAUDE_ACCOUNT_KEY_PLAN_B];
+        usage(&store, "a", 100.0, 200, 1000);
+        usage(&store, "b", 2.0, 300, 1000);
+        let session = store
+            .reader()
+            .unwrap()
+            .sessions()
+            .unwrap()
+            .into_iter()
+            .find(|session| session.id == "a")
+            .unwrap();
+        assert!(
+            handoff_target(&store, &session, enabled, 100)
+                .unwrap()
+                .is_some()
+        );
+        rusqlite::Connection::open(dir.path().join("accounts.sqlite"))
+            .unwrap()
+            .execute("UPDATE sessions SET account_pinned = 1 WHERE id = 'a'", [])
+            .unwrap();
+        assert!(
+            handoff_target(&store, &session, enabled, 100)
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

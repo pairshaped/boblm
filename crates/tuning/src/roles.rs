@@ -79,7 +79,7 @@ impl AccountKind {
             Self::ClaudePlan => "claude-plan",
             Self::OpenAiApi => "openai-api",
             Self::ClaudeApi => "claude-api",
-            Self::DeepSeek => "deepseek",
+            Self::DeepSeek => "deepinfra",
             Self::Fireworks => "fireworks",
         }
     }
@@ -90,7 +90,7 @@ impl AccountKind {
             Self::ClaudePlan => "Claude plan",
             Self::OpenAiApi => "OpenAI API credit",
             Self::ClaudeApi => "Claude API credit",
-            Self::DeepSeek => "DeepSeek",
+            Self::DeepSeek => "DeepInfra",
             Self::Fireworks => "Fireworks",
         }
     }
@@ -365,9 +365,9 @@ impl ProviderGroup {
             Self::CodexPlan => "The Codex plan group",
             Self::ClaudePlanA => "Claude plan account A",
             Self::ClaudePlanB => "Claude plan account B",
-            Self::LunaApi => "The Luna API group",
-            Self::HaikuApiA => "Haiku API account A",
-            Self::HaikuApiB => "Haiku API account B",
+            Self::LunaApi => "The OpenAI API group",
+            Self::HaikuApiA => "Claude API account A",
+            Self::HaikuApiB => "Claude API account B",
             Self::DsfApi => "The DSF API group",
             Self::DsfFireworks => "The DSF Fireworks group",
         }
@@ -2686,13 +2686,25 @@ mod provider_cap_tests {
                 Some(ProviderGroup::DsfFireworks),
             ),
             ("pi", "another-model", None, None),
+            // Every model on an API account counts against that account's group.
             (
                 "codex",
                 MODEL_GPT_6_2_SOL,
                 Some(CODEX_ACCOUNT_KEY_API),
-                None,
+                Some(ProviderGroup::LunaApi),
             ),
-            ("claude", MODEL_OPUS, Some(CLAUDE_ACCOUNT_KEY_API_A), None),
+            (
+                "claude",
+                MODEL_OPUS,
+                Some(CLAUDE_ACCOUNT_KEY_API_A),
+                Some(ProviderGroup::HaikuApiA),
+            ),
+            (
+                "claude",
+                MODEL_SONNET,
+                Some(CLAUDE_ACCOUNT_KEY_API_B),
+                Some(ProviderGroup::HaikuApiB),
+            ),
         ] {
             assert_eq!(provider_group(agent, model, key), expected);
         }
@@ -2752,8 +2764,8 @@ mod provider_cap_tests {
                             .map(|r| r.reason.as_str())
                             .collect::<Vec<_>>()
                             .join(" ");
-                        assert!(reasons.contains("Haiku API account A"));
-                        assert!(reasons.contains("Haiku API account B"));
+                        assert!(reasons.contains("Claude API account A"));
+                        assert!(reasons.contains("Claude API account B"));
                         assert!(!reasons.contains("marked exhausted"));
                     }
                 }

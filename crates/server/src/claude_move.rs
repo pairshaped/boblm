@@ -67,12 +67,13 @@ impl App {
         let handle = self.handle(id).await?;
         let store = self.store.clone();
         let lookup = id.to_owned();
-        let (session, handoffs, subagents, outstanding, activity) =
+        let (session, pinned, handoffs, subagents, outstanding, activity) =
             tokio::task::spawn_blocking(move || {
                 let reader = store.reader()?;
                 let session = reader.sessions()?.into_iter().find(|s| s.id == lookup);
                 Ok::<_, boblm_store::Error>((
                     session,
+                    reader.is_account_pinned(&lookup)?,
                     reader.claude_account_handoffs(&lookup)?,
                     reader.subagent_summary(&lookup)?,
                     reader.outstanding_messages(&lookup)?,
@@ -100,6 +101,11 @@ impl App {
             };
             return Err(refused(format!(
                 "{name} runs {agent}, and only Claude plan chats move between Claude accounts. Nothing was changed."
+            )));
+        }
+        if pinned {
+            return Err(refused(format!(
+                "{name} was started on an explicit account, and such chats stay where they were put. Nothing was changed."
             )));
         }
         if session.parent_session_id.is_some() || session.root_session_id.is_some() {

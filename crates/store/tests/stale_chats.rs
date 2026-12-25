@@ -39,6 +39,7 @@ fn subagent(store: &Store, id: &str) {
             working_directory: None,
             account_key: None,
             throwaway: false,
+            account_pinned: false,
         })
         .unwrap();
 }

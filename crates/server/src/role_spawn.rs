@@ -548,3 +548,18 @@ fn unix_millis() -> i64 {
         .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0)
 }
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::route_from_json;
+
+    #[test]
+    fn a_receipt_that_stored_the_old_deepseek_account_name_still_reads() {
+        let old = serde_json::json!({
+            "role":"implementer","difficulty":"simple","model":"deepseek-ai/DeepSeek-V4.1-Flash-1214",
+            "effort":"medium","account":"deepseek","accountKind":"deepseek",
+            "step":"implementer-deepseek","reason":"DeepSeek fallback"
+        });
+        assert_eq!(route_from_json(&old).unwrap(), old);
+    }
+}

@@ -27,6 +27,8 @@ pub struct PeerSpawn {
     pub account_key: Option<String>,
     /// Deleted instead of archived (ADR 0056).
     pub throwaway: bool,
+    /// The caller named the account, so the chat never moves or hands off (ADR 0058).
+    pub account_pinned: bool,
 }
 pub struct PeerSpawnReceipt {
     pub caller: String,
@@ -158,6 +160,15 @@ impl crate::Store {
                 crate::sessions::sql::SetAccountKeyParams {
                     id: &request.request_id,
                     account_key: Some(account_key),
+                },
+            )?;
+        }
+        if request.account_pinned {
+            crate::sessions::sql::set_account_pinned(
+                &tx,
+                crate::sessions::sql::SetAccountPinnedParams {
+                    id: &request.request_id,
+                    account_pinned: true,
                 },
             )?;
         }

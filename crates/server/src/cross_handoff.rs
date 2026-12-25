@@ -20,6 +20,14 @@ pub(crate) fn destination(
     if session.archived || session.role.as_deref() == Some("reviewer") {
         return Ok(None);
     }
+    // A chat started on an explicit account stays there (ADR 0058).
+    if store
+        .reader()
+        .and_then(|reader| reader.is_account_pinned(&session.id))
+        .map_err(|error| error.to_string())?
+    {
+        return Ok(None);
+    }
     let (source, model) = match (session.agent.as_str(), session.model.as_str()) {
         ("claude", MODEL_OPUS) => (CLAUDE_ACCOUNT_KEY_PLAN_A, MODEL_GPT_6_3_ASTRA),
         ("claude", MODEL_SONNET) => (CLAUDE_ACCOUNT_KEY_PLAN_A, MODEL_GPT_6_2_SOL),

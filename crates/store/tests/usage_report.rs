@@ -104,6 +104,8 @@ fn migrations_032_and_033_backfill_dedupe_and_keep_the_aggregate_current() {
     conn.execute_batch("INSERT INTO usage_model_call(session, call_id, provider, model, day, last_seq) VALUES ('deleted-chat', 'orphan', 'claude', 'sonnet', '2026-01-01', 1);").unwrap();
     conn.execute_batch(include_str!("../migrations/044_usage_timestamps.sql"))
         .unwrap();
+    conn.execute_batch(include_str!("../migrations/064_usage_call_account.sql"))
+        .unwrap();
     let calls = store
         .reader()
         .unwrap()

@@ -149,6 +149,41 @@ pub fn set_throwaway(
 }
 
 #[derive(Debug)]
+pub struct SetAccountPinnedParams<'a> {
+    pub account_pinned: bool,
+    pub id: &'a str,
+}
+
+const SET_ACCOUNT_PINNED_SQL: &str = r"UPDATE sessions SET account_pinned = ?1 WHERE id = ?2";
+
+pub fn set_account_pinned(
+    conn: impl MutationConnection,
+    params: SetAccountPinnedParams<'_>,
+) -> Result<usize> {
+    let conn = conn.as_connection();
+    conn.execute(
+        SET_ACCOUNT_PINNED_SQL,
+        params![params.account_pinned, params.id],
+    )
+}
+
+#[derive(Debug)]
+pub struct IsAccountPinnedParams<'a> {
+    pub id: &'a str,
+}
+
+const IS_ACCOUNT_PINNED_SQL: &str = r"SELECT account_pinned FROM sessions WHERE id = ?1";
+
+pub fn is_account_pinned(
+    conn: &Connection,
+    params: IsAccountPinnedParams<'_>,
+) -> Result<Vec<bool>> {
+    let mut stmt = conn.prepare_cached(IS_ACCOUNT_PINNED_SQL)?;
+    let rows = stmt.query_map(params![params.id], |row| row.get(0))?;
+    rows.collect()
+}
+
+#[derive(Debug)]
 pub struct IsThrowawayParams<'a> {
     pub id: &'a str,
 }

@@ -287,6 +287,7 @@ mod tests {
                     working_directory: None,
                     account_key: None,
                     throwaway,
+                    account_pinned: false,
                 })
                 .unwrap();
             store.transition(&child, "queued", "started").unwrap();

@@ -15,3 +15,5 @@ Use actual provider-reported API costs for OpenAI and Claude API A. Exclude Clau
 
 
 Deferred at the owner’s request. The existing OpenAI key returned HTTP 403 for organization costs (missing api.usage.read). The Claude A key returned HTTP 401 for cost analytics (organization admin credential required). Resume when the web server has billing access. Show provider-reported costs for the renewal periods above.
+
+Update 2026-12-25: an OpenAI organization Admin key now lives in the owner's user secrets as `OPENAI_ADMIN_KEY` (`~/dotfiles/sops/user-secrets.yaml`), and `GET /v1/organization/costs` returns 200 with it. Read it the way `openai_api_key()` in crates/server/src/web.rs reads the model key, with a new tuning constant. Group spend by project_id or api_key_id. Admin keys can't call models, so model calls keep using the regular key. Never print the key; pass it to HTTP clients through config or stdin, not argv. The OpenAI side is unblocked. Claude cost analytics still needs an admin credential. Start after boblm-hnux lands, since both touch usage reporting.

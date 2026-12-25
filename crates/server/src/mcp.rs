@@ -188,6 +188,8 @@ struct SpawnArgs {
     difficulty: Option<String>,
     /// The project to create the chat in, from list_projects. Omit or null for your own project.
     project_id: Option<String>,
+    /// Exact account for an explicit model: claude-plan-a, claude-plan-b, claude-api-a, claude-api-b, codex-plan, codex-api, deepinfra or fireworks. The chat is placed there with no fallback and never moves or hands off. Omit for normal routing. Not allowed with role.
+    account: Option<String>,
     /// Set throwaway to true for any chat whose only purpose is a one-off run, such as test runners, probes, evaluation scenarios and scripted fan-out; BobLM deletes it instead of archiving it. Defaults to false.
     throwaway: Option<bool>,
 }
@@ -223,6 +225,9 @@ struct PlainSpawnArguments<'a> {
     model: &'a str,
     effort: &'a str,
     project_id: Option<&'a str>,
+    /// Present only when the caller named an account, so a routed spawn keeps its original receipt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    account: Option<&'a str>,
 }
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -529,6 +534,7 @@ async fn spawn_role(
             working_directory,
             account_key: crate::role_spawn::account_key_for_route(&route).map(str::to_owned),
             throwaway: request.throwaway,
+            account_pinned: false,
         })
         .await?;
     let stored = {
@@ -644,7 +650,7 @@ impl Peers {
         )
     }
     #[tool(
-        description = "Read token usage and estimated cost by model and week, with cache hit rate and call counts. Optional since and until dates are inclusive Toronto YYYY-MM-DD values; the default is the last 7 days. Optional model and provider filters narrow the rows. Claude and Codex subscription plans report tokens only; Pi reports an estimated dollar cost from the configured PI_PROVIDERS cost prices. Also returns each Claude and Codex account's last weekly allowance reading per day, with the daily percentage-point change where the same reset window is available. Reading never starts an agent."
+        description = "Read token usage and estimated cost by model and week, with cache hit rate and call counts. Optional since and until dates are inclusive Toronto YYYY-MM-DD values; the default is the last 7 days. Optional model and provider filters narrow the rows. Claude and Codex subscription plans report tokens only; Pi, and rows on a pay-per-token API account (codex-api, claude-api-a, claude-api-b), report an estimatedCostUsd, and each Claude and Codex row names its account. Also returns each Claude and Codex account's last weekly allowance reading per day, with the daily percentage-point change where the same reset window is available. Reading never starts an agent."
     )]
     async fn usage_report(&self, Parameters(args): Parameters<UsageReportArgs>) -> CallToolResult {
         result(
@@ -923,7 +929,7 @@ impl Peers {
         )
     }
     #[tool(
-        description = "Create a chat with a required title and accept its first work message immediately. Provider account caps count all open chats, including owner chats, and only stop agents from starting more. A role request falls through full providers; an explicit model request is refused when its provider is full. Archive finished chats to free slots. Use role planner for a new top-level chat with optional difficulty simple or hard. For a small Bean, use spawn_subagent with role implementer directly. Use an explicit model and effort only when requested instead of a role. BobLM picks each role's model, effort and account from current plan usage. A role spawn is resolved once and stored on the receipt, so an identical retry never re-resolves. Role spawn_peer creates a visible root chat; use spawn_subagent for a hidden subagent. Supply a fresh requestId UUID; an identical explicit retry returns the same child and never replays held or uncertain input. The title is part of the retry identity, so a different title with the same requestId conflicts. accepted means persisted, not consumed. Inspect the returned session if dispatchFailed is true. Set throwaway to true for any chat whose only purpose is a one-off run, such as test runners, probes, evaluation scenarios and scripted fan-out; BobLM deletes it instead of archiving it. Defaults to false here."
+        description = "Create a chat with a required title and accept its first work message immediately. Provider account caps count all open chats, including owner chats, and only stop agents from starting more. A role request falls through full providers; an explicit model request is refused when its provider is full. Archive finished chats to free slots. Use role planner for a new top-level chat with optional difficulty simple or hard. For a small Bean, use spawn_subagent with role implementer directly. Use an explicit model and effort only when requested instead of a role; an explicit model may also set account to place the chat on exactly that account: claude-plan-a, claude-plan-b, claude-api-a, claude-api-b, codex-plan, codex-api, deepinfra or fireworks. An explicit account means exact placement: no fallback to another account, no account move and no handoff, so the chat stops when that account runs out. Use it only when asked to; omit account for normal routing. BobLM picks each role's model, effort and account from current plan usage. A role spawn is resolved once and stored on the receipt, so an identical retry never re-resolves. Role spawn_peer creates a visible root chat; use spawn_subagent for a hidden subagent. Supply a fresh requestId UUID; an identical explicit retry returns the same child and never replays held or uncertain input. The title is part of the retry identity, so a different title with the same requestId conflicts. accepted means persisted, not consumed. Inspect the returned session if dispatchFailed is true. Set throwaway to true for any chat whose only purpose is a one-off run, such as test runners, probes, evaluation scenarios and scripted fan-out; BobLM deletes it instead of archiving it. Defaults to false here."
     )]
     async fn spawn_peer(
         &self,
@@ -941,6 +947,9 @@ impl Peers {
                 }
                 if args.model.is_some() || args.effort.is_some() {
                     return Err("Give either role or model and effort, not both. A role chooses the model and effort.".into());
+                }
+                if args.account.is_some() {
+                    return Err("account only applies with an explicit model and effort. A role chooses its own account; remove account.".into());
                 }
                 boblm_protocol::client::check_chat_name(&args.title, false)?;
                 let (role, difficulty) = crate::role_spawn::parse_role(role, args.difficulty.as_deref())?;
@@ -998,6 +1007,12 @@ impl Peers {
                 }
             };
             if !std::path::Path::new(&project.path).is_dir(){return Err(format!("The project folder {} does not exist or is not a directory, so a chat cannot start there. Restore the folder and try again.", project.path));}
+            let account = args.account.as_deref();
+            if let Some(account) = account
+                && let Some(refusal) = boblm_tuning::explicit_account_rejection(model, account, &boblm_protocol::client::shown(account))
+            {
+                return Err(refusal);
+            }
             let arguments=serde_json::to_string(&PlainSpawnArguments {
                 speed: args.speed.and_then(SpawnSpeed::tier),
                 request_id: &args.request_id,
@@ -1006,11 +1021,27 @@ impl Peers {
                 model,
                 effort,
                 project_id: args.project_id.as_deref(),
+                account,
                 throwaway: args.throwaway,
             }).map_err(|e|e.to_string())?;
             let content=crate::role_spawn::with_reply_trailer(&format!("Task from boblm session {caller}:\n\n{}",args.message), crate::role_spawn::ReplyTrailer::Peer);
             let created_at=unix_ms();
-            let account_key = if agent.as_str() == "claude" {
+            let account_key = if let Some(account) = account {
+                // An identical retry keeps its placement, so it skips the checks a first spawn
+                // must pass. The store still rejects a retry that changes the account.
+                let store = self.app.store.clone();
+                let id = args.request_id.clone();
+                let retry = tokio::task::spawn_blocking(move || store.reader()?.peer_spawn_receipt(&id))
+                    .await
+                    .map_err(|error| format!("Could not read the spawn receipt: {error}."))?
+                    .map_err(|error| format!("Could not read the spawn receipt: {error}."))?
+                    .is_some();
+                if !retry {
+                    self.app.check_explicit_account(model, account).await?;
+                }
+                // A Pi model's provider is its account, so Pi chats store no key.
+                (agent.as_str() != "pi").then(|| account.to_owned())
+            } else if agent.as_str() == "claude" {
                 let store = self.app.store.clone();
                 let id = args.request_id.clone();
                 let enabled = self.app.claude_accounts();
@@ -1022,7 +1053,7 @@ impl Peers {
                     crate::claude_account::choose_plan_for_spawn(&store, enabled.plan, created_at / 1000).map(|key| Some(key.into()))
                 }).await.map_err(|error| format!("Could not choose a Claude account: {error}. Try again after storage is available."))??
             } else { None };
-            let (session,created)=self.app.spawn_peer(boblm_store::PeerSpawn{request_id:args.request_id.clone(),caller,arguments,project_id:project.id.clone(),agent:agent.as_str().into(),model:model.to_owned(),effort:effort.to_owned(),speed:args.speed.and_then(SpawnSpeed::tier).map(str::to_owned),title:args.title,content,created_at,parent_session_id:None,root_session_id:None,role:None,resolved:None,working_directory:None,account_key,throwaway:args.throwaway.unwrap_or(false)}).await?;
+            let (session,created)=self.app.spawn_peer(boblm_store::PeerSpawn{request_id:args.request_id.clone(),caller,arguments,project_id:project.id.clone(),agent:agent.as_str().into(),model:model.to_owned(),effort:effort.to_owned(),speed:args.speed.and_then(SpawnSpeed::tier).map(str::to_owned),title:args.title,content,created_at,parent_session_id:None,root_session_id:None,role:None,resolved:None,working_directory:None,account_key,throwaway:args.throwaway.unwrap_or(false),account_pinned:account.is_some()}).await?;
             let dispatch_failed=session.status.queue_held && session.status.queued>0 && !session.status.running;
             Ok(serde_json::json!({"sessionId":args.request_id,"messageId":args.request_id,"accepted":true,"alreadyAccepted":!created,"dispatchFailed":dispatch_failed,"session":session}))
         }.await)
@@ -1702,6 +1733,11 @@ impl boblm_runner::DriverFactory for AgentFactory {
                 session.id
             ));
             let mut home_lock = None;
+            // Only the API account authenticates by key; a plan chat inherits none, so it cannot
+            // bill the API through the server's environment.
+            command
+                .env_remove("OPENAI_API_KEY")
+                .env_remove("CODEX_API_KEY");
             if let Some(key) = session.account_key.as_deref() {
                 let home = boblm_codex_driver::account::home_for_key(key).ok_or_else(|| {
                     std::io::Error::other(format!(

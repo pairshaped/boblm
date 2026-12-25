@@ -11,7 +11,7 @@ WHERE day >= @since AND day <= @until
 ORDER BY provider, account_id, day;
 
 -- func: token_calls
-SELECT provider, model, COALESCE(created_at, 0) AS created_at, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens
+SELECT provider, model, account_key, COALESCE(created_at, 0) AS created_at, input_tokens, cache_read_tokens, cache_write_tokens, output_tokens
 FROM usage_model_call
 WHERE created_at IS NOT NULL AND created_at >= @since AND created_at < @until
 ORDER BY created_at;
