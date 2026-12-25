@@ -21,7 +21,7 @@ are bounded at MAX_BODY_BYTES (1 MiB) and parsed through the protocol validators
 --config PATH. Configuration contains token, database, port and webRoot. Paths
 are relative to the current working directory. Tokens must have at least 16
 non-whitespace bytes. Working directories must be existing absolute host paths.
-The listener binds only 127.0.0.1. Tailscale Serve supplies HTTPS and HTTP/2;
+The listener binds only 127.0.0.1. A reverse proxy on the WireGuard interface supplies HTTPS and HTTP/2;
 there is no application TLS implementation or remote-runner listener.
 
 SIGINT or SIGTERM stops accepting HTTP work, drops SSE bodies, and detaches

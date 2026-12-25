@@ -167,35 +167,6 @@ pub fn read(path: &Path) -> Result<Config, Error> {
     Ok(config)
 }
 
-/// Only advertise an existing root proxy that targets this listener.
-pub fn tailscale_url(status: &serde_json::Value, port: u16) -> Option<String> {
-    let targets = [
-        format!("http://127.0.0.1:{port}"),
-        format!("http://localhost:{port}"),
-    ];
-    status
-        .get("Web")?
-        .as_object()?
-        .iter()
-        .find_map(|(host, site)| {
-            let target = site.get("Handlers")?.get("/")?.get("Proxy")?.as_str()?;
-            let https_port = host.rsplit_once(':').map(|(_, p)| p).unwrap_or("443");
-            let https = status
-                .get("TCP")?
-                .get(https_port)?
-                .get("HTTPS")?
-                .as_bool()?;
-            (https
-                && targets
-                    .iter()
-                    .any(|expected| target.trim_end_matches('/') == expected)
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b)))
-            .then(|| format!("https://{host}"))
-        })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

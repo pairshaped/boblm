@@ -106,7 +106,7 @@ test("HTTP network failure stays uncertain; explicit retry preserves UUID and ne
     {
       kind: "uncertain",
       reason:
-        "could not reach the server (reply lost); check the connection and the Tailscale link",
+        "could not reach the server (reply lost); check the connection and the WireGuard link",
     },
   );
   assert.equal(bodies.length, 1);

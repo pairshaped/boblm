@@ -923,8 +923,6 @@ pub const SUBAGENT_ROUND_MAX_TOKENS: i64 = 400_000_000;
 pub const SUBAGENT_TRANSCRIPT_CACHE_LIMIT: usize = 2048;
 /// Maximum bytes scanned from a transcript for one history request.
 pub const SUBAGENT_TRANSCRIPT_READ_BYTES: usize = 4 * 1024 * 1024;
-/// Longest `tailscale serve status` may take when `boblm init` looks for a URL.
-pub const TAILSCALE_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// Usage percentage at which context and weekly meter fills turn red.
 pub const USAGE_HIGH_PERCENT: u32 = 90;

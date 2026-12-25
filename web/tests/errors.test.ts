@@ -219,7 +219,7 @@ test("live-stream failures say what the server or network did, in boblm's words"
     throw new TypeError("fetch failed");
   });
   assert.match(unreachable, /could not reach the server \(fetch failed\)/);
-  assert.match(unreachable, /Tailscale/);
+  assert.match(unreachable, /WireGuard/);
   const empty = await firstProblem(
     () =>
       new Response(null, { headers: { "content-type": "text/event-stream" } }),

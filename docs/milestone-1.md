@@ -129,11 +129,10 @@ comments, bound buffering, and let a slow reader catch up from SQLite.
 ## Deployment
 
 `boblm serve` binds `127.0.0.1` only and speaks plain HTTP. TLS and HTTP/2
-come from `tailscale serve --https=<port>` in front of it, as the old HAPI
-does on this box (`hapi-https.service`), so the credential form gets HTTPS and
-the SSE streams share one HTTP/2 connection. No Caddy, no TLS code in the
-server. Over plain `http://localhost` the browser uses HTTP/1.1 and allows
-about six connections per host; use the tailnet HTTPS address for normal use.
+come from a reverse proxy such as Caddy on the WireGuard interface in front of
+it, with response buffering off for SSE, so the credential form gets HTTPS and
+the SSE streams share one HTTP/2 connection. No TLS code in the server. Over plain `http://localhost` the browser uses HTTP/1.1 and allows
+about six connections per host; use the proxy's HTTPS address for normal use.
 
 ## Workspace layout
 

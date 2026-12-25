@@ -2,7 +2,7 @@
 
 Run `boblm init`, then `boblm serve`. Init prints the bearer token once and the
 URL to open. Enter that token in the browser. Keep the listener on 127.0.0.1;
-use Tailscale Serve HTTPS for access from your other devices.
+put an HTTPS reverse proxy on the WireGuard address in front of it for access from your other devices.
 
 Init creates `$XDG_CONFIG_HOME/boblm/boblm.json`, or
 `~/.config/boblm/boblm.json` when XDG_CONFIG_HOME is unset. The file has mode
@@ -19,10 +19,10 @@ The browser assets are embedded in the binary. A `webRoot` field in the config
 can override them during development. Keep the config outside that directory
 because its files are public.
 
-Init checks the existing Tailscale Serve configuration for an HTTPS root proxy
-to its localhost port. If found, it prints that URL; otherwise it prints the
-localhost URL. It does not configure Tailscale. For normal use, put Tailscale
-Serve HTTPS and HTTP/2 in front of the listener. Plain localhost HTTP uses the
+Init prints the localhost URL and configures no proxy. For normal use, put a
+reverse proxy such as Caddy on the WireGuard interface in front of the listener.
+It supplies HTTPS and HTTP/2 and must not buffer responses (`flush_interval -1`
+in Caddy), or SSE streams stall. Plain localhost HTTP uses the
 browser's limited pool of HTTP/1.1 connections. Never expose the listener
 directly to the network.
 

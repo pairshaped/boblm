@@ -90,23 +90,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     if command == "init" {
         let config = config::init(&path)?;
-        let discovery = tokio::process::Command::new("tailscale")
-            .args(["serve", "status", "--json"])
-            .kill_on_drop(true)
-            .output();
-        let url = match tokio::time::timeout(boblm_tuning::TAILSCALE_DISCOVERY_TIMEOUT, discovery)
-            .await
-        {
-            Ok(Ok(output)) if output.status.success() => serde_json::from_slice(&output.stdout)
-                .ok()
-                .and_then(|status| config::tailscale_url(&status, config.port)),
-            _ => None,
-        }
-        .unwrap_or_else(|| format!("http://127.0.0.1:{}", config.port));
         println!(
-            "Created {}\nBearer token: {}\nURL: {url}\nKeep the listener on 127.0.0.1. Use Tailscale Serve HTTPS for other devices.",
+            "Created {}\nBearer token: {}\nURL: http://127.0.0.1:{}\nKeep the listener on 127.0.0.1 and put an HTTPS reverse proxy on the WireGuard address in front of it for other devices.",
             path.display(),
-            config.token
+            config.token,
+            config.port
         );
         return Ok(());
     }

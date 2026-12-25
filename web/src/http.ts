@@ -139,7 +139,7 @@ async function requestJson<T>(
     response = await request(endpoint, init);
   } catch (error) {
     return unsure(
-      `could not reach the server (${error instanceof Error ? error.message : "network failure"}); check the connection and the Tailscale link`,
+      `could not reach the server (${error instanceof Error ? error.message : "network failure"}); check the connection and the WireGuard link`,
     );
   }
   const status = `HTTP ${response.status}`;

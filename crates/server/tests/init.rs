@@ -129,23 +129,6 @@ fn serve_refuses_group_or_other_access_before_opening_database() {
     }
 }
 
-#[test]
-fn tailscale_url_requires_https_and_a_matching_root_proxy() {
-    use boblm_server::config::tailscale_url;
-    let mut status = serde_json::json!({
-        "TCP":{"8443":{"HTTPS":true}},
-        "Web":{"host.example.ts.net:8443":{"Handlers":{"/":{"Proxy":"http://127.0.0.1:3000"}}}}
-    });
-    assert_eq!(
-        tailscale_url(&status, 3000).as_deref(),
-        Some("https://host.example.ts.net:8443")
-    );
-    assert_eq!(tailscale_url(&status, 3001), None);
-    status["TCP"]["8443"]["HTTPS"] = false.into();
-    assert_eq!(tailscale_url(&status, 3000), None);
-    assert_eq!(tailscale_url(&serde_json::json!({}), 3000), None);
-}
-
 #[tokio::test]
 async fn serve_uses_private_config_and_embedded_assets_without_a_working_checkout() {
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};

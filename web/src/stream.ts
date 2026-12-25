@@ -11,7 +11,7 @@ import { limits } from "./generated/contract.ts";
 /**
  * boblm's wording for a live stream that failed to open or broke. Hypertea supplies neutral
  * text and a structured failure; this adds the cause the owner can act on (the token, the
- * Tailscale link). Errors that did not come from the transport pass through unchanged.
+ * WireGuard link). Errors that did not come from the transport pass through unchanged.
  */
 export function describeStreamError(error: unknown, text: string): string {
   if (!(error instanceof LiveStreamError)) return text;
@@ -22,7 +22,7 @@ export function describeStreamError(error: unknown, text: string): string {
         error.cause instanceof Error && error.cause.message
           ? error.cause.message
           : "network failure";
-      return `could not reach the server (${reason}); check the connection and the Tailscale link`;
+      return `could not reach the server (${reason}); check the connection and the WireGuard link`;
     }
     case "rejected":
       return `the server answered HTTP ${failure.status} when opening the live stream: the token was rejected. Lock and unlock with the token that \`boblm init\` printed`;
@@ -38,8 +38,8 @@ export function describeStreamError(error: unknown, text: string): string {
       return "the server sent text that is not valid UTF-8, so the live stream was dropped";
     case "disconnected":
       if (error.cause instanceof StreamSilence)
-        return `the live stream went silent for ${Math.round(error.cause.silenceMs / 1000)} s, with not even a keep-alive from the server, so it was reopened; check the connection and the Tailscale link if this repeats`;
-      return "the connection to the server dropped while the live stream was open; check the connection and the Tailscale link";
+        return `the live stream went silent for ${Math.round(error.cause.silenceMs / 1000)} s, with not even a keep-alive from the server, so it was reopened; check the connection and the WireGuard link if this repeats`;
+      return "the connection to the server dropped while the live stream was open; check the connection and the WireGuard link";
     default:
       return assertNever(failure);
   }

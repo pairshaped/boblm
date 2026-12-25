@@ -81,7 +81,7 @@ The browser streams through Hypertea's live subscription (`@pairshaped/hypertea/
 its fetch-based event-stream transport, because the stream needs the bearer token and
 `Last-Event-ID`. `web/src/stream.ts` is BobLM's thin wrapper: the bearer header, the header
 cursor, a fixed one-second retry, the record size cap, and BobLM's wording for failures (the
-token, the Tailscale link), chosen by switching on Hypertea's structured failure kinds. Each stream's key names its resource and excludes the changing
+token, the WireGuard link), chosen by switching on Hypertea's structured failure kinds. Each stream's key names its resource and excludes the changing
 cursor. The app's decoder refuses an event that is out of order or for another chat, and a
 refused event never advances the cursor; the stream reconnects from the last accepted event.
 Disposal aborts reads and retry timers. A stream the server closes is reported as an

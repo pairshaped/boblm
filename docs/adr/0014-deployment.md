@@ -1,11 +1,11 @@
 # 0014: Local deployment and configuration
 
 `boblm serve` listens on 127.0.0.1 over plain HTTP. TLS and HTTP/2 come from
-`tailscale serve` on its own HTTPS port in front of it, the same arrangement the
-previous system used on this machine. The server holds no TLS code and never
-listens on a non-loopback address. HTTP/2 matters because every open session
+a reverse proxy (Caddy) bound to the WireGuard interface in front of it, with a
+real certificate and response buffering off (`flush_interval -1`) so SSE streams
+flow. The server holds no TLS code and never listens on a non-loopback address. HTTP/2 matters because every open session
 holds an event stream; over plain localhost HTTP/1.1 a browser allows about six
-connections per host, so normal use goes through the tailnet address.
+connections per host, so normal use goes through the proxy's WireGuard address.
 
 The browser app is installed as a Dock app on the Mac (Safari's Add to Dock
 works for any site) and added to the home screen on the phone.
@@ -26,8 +26,8 @@ not end the process.
 Tunable behavior (timeouts, limits, Claude launch options) is not in that file;
 it lives in the tuning crate and changes with a rebuild (ADR 0018).
 
-A systemd unit runs `boblm serve` and a second unit runs `tailscale serve` in
-front of it. Session runners live in separate user systemd units (ADR 0040).
+A systemd unit runs `boblm serve` and the reverse proxy runs in
+front of it as its own service. Session runners live in separate user systemd units (ADR 0040).
 Restarting the web server detaches its clients and leaves provider processes,
 subagents and background jobs running. Each unit keeps `KillMode=control-group`:
 stopping a runner or losing its process clears that runner's descendants.
@@ -69,8 +69,9 @@ in both places would drive one agent session twice, so use it sparingly. The con
 builds before replacing the web process and keeps its session runners alive.
 `stop` also stops that dev database's runner units, so explicit cleanup leaves no
 agent descendants. Other instances have different unit prefixes. It listens on
-127.0.0.1 only; the script prints the `tailscale serve` command to reach it from another
-device and does not run it. `bin/test-dev-instance` covers the script with a fake server.
+127.0.0.1 only; the script prints a hint to reach it from another
+device (an HTTPS reverse proxy on the WireGuard address, or an SSH tunnel) and
+configures nothing. `bin/test-dev-instance` covers the script with a fake server.
 
 The server shrinks what it sends. The embedded browser files carry a content hash and a
 gzip copy, so a reload costs a `304 Not Modified` instead of the whole script. JSON replies

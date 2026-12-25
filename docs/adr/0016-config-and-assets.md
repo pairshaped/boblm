@@ -22,6 +22,6 @@ enforces that order. This keeps deployment to one binary without asking Cargo
 to install or build JavaScript dependencies. An optional `webRoot` supports
 local development. Init omits it, so a new config works without a checkout.
 
-Tailscale URL discovery is read-only, bounded to TAILSCALE_DISCOVERY_TIMEOUT (two seconds), and accepts only
-an HTTPS root proxy to this listener's port. Discovery failure uses the
-localhost URL. Init never changes Tailscale configuration.
+Init prints the localhost URL and tells the owner to keep the listener on
+127.0.0.1 and put an HTTPS reverse proxy on the WireGuard address in front of it.
+It discovers and configures no proxy.

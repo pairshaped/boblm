@@ -97,7 +97,7 @@ start() {
     sleep 0.1
   done
   echo "Dev instance '$name' is running (pid $(<"$pidfile")) at http://127.0.0.1:$port"
-  echo "From another device: tailscale serve --bg --https=$((port + 5000)) http://127.0.0.1:$port"
+  echo "From another device: reach it through an HTTPS reverse proxy on the WireGuard address, or an SSH tunnel to port $port"
 }
 
 stop_web() {

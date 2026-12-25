@@ -19,7 +19,7 @@ the owner wants and drags a lot of cruft. HAPI is behavior reference only. Do no
 - Phone and browser at once, same account. The server is the only writer.
 - Agents: Claude and Codex are subscriptions. DeepSeek (through Pi) is paid
   per token. Other agents are out.
-- No push notifications. Reached through Tailscale, installed as a Dock app
+- No push notifications. Reached over WireGuard, installed as a Dock app
   on the Mac and used from a phone.
 - Fast, small, boring. Footprint matters because the machine is shared with
   very large Rust builds.
@@ -47,8 +47,9 @@ the owner wants and drags a lot of cruft. HAPI is behavior reference only. Do no
   request/reply only and cannot receive pushed frames. The SSE reader here is an app-level Hypertea
   subscription so it can later move into Hypertea unchanged (bean in
   Milestone 2). Hypertea changes happen upstream, not from this repo.
-- TLS comes from `tailscale serve` in front of a localhost listener, like
-  `hapi-https.service` on this machine. Caddy is not involved.
+- TLS comes from a reverse proxy (Caddy) bound to the WireGuard interface in
+  front of a localhost listener. It supplies HTTPS and HTTP/2 and turns
+  response buffering off (`flush_interval -1`) for SSE.
 
 ## Claude Code facts that are easy to get wrong
 
@@ -73,7 +74,7 @@ them. None of it has been run against a live Codex yet.
 
 ## Known gaps after Milestone 1
 
-- No systemd unit or `tailscale serve` service for BobLM yet.
+- No systemd unit or reverse proxy service for BobLM in the repo yet.
 - Screenshot review and the manual Safari check (`docs/safari-checklist.md`)
   are the owner's to do.
 - Milestone 2 beans are drafts. Agent peer tools come first and are

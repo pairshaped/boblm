@@ -121,8 +121,7 @@ small dependency-free pass that skips script, style and other non-text elements,
 decodes common entities and numeric references, and normalizes whitespace.
 
 web_fetch refuses local and private network addresses before it connects: loopback,
-unspecified, private, link-local, CGNAT (`100.64.0.0/10`, which includes Tailscale
-addresses), IPv6 unique-local, multicast, broadcast, and the IPv4-mapped IPv6 forms of
+unspecified, private, link-local, CGNAT (`100.64.0.0/10`), IPv6 unique-local, multicast, broadcast, and the IPv4-mapped IPv6 forms of
 those. It resolves the host itself, checks every returned address, and connects to the
 checked address through reqwest's `resolve` override, so a second lookup cannot swap in
 a different address. Literal IP URLs get the same check. Redirects are followed

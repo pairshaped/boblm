@@ -26,7 +26,7 @@ The value travels in one HTTPS request body to `submitSecret`, is held in memory
 `sops` runs, and is never stored, logged, put in an event, put in a chat message or returned.
 A body that fails to parse is reported without quoting it, and the command body type has no
 `Debug`. There is no browser-side encryption: the server is the process that writes the file,
-and the connection to it is already encrypted by Tailscale and HTTPS.
+and the connection to it is already encrypted by WireGuard and HTTPS.
 
 Writing is done on a private copy in a mode 0700 folder beside the file:
 
