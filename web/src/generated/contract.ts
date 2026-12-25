@@ -20,7 +20,7 @@ export type ClaudeMoveStatus = ("moved" | "already_moved");
 export type CommandResponse = { readonly "status": SessionStatus; };
 export type ContextUsage = { readonly "usedTokens": number; readonly "windowTokens": number; };
 export type CreateDirectory = { readonly "name": string; readonly "path": string; };
-export type CreateSession = { readonly "effort"?: string | null; readonly "model": string; readonly "name"?: string; readonly "projectId": string; readonly "sessionId": string; };
+export type CreateSession = { readonly "effort"?: string | null; readonly "model": string; readonly "name"?: string; readonly "projectId": string; readonly "sessionId": string; readonly "throwaway"?: boolean; };
 export type CreditsReading = { readonly "balance"?: number | null; readonly "observedAt": number; };
 export type DeliveryChangedEvent = { readonly "delivery_state": DeliveryState; readonly "expired_from"?: (ExpiredFrom | null); readonly "expiry_reason"?: (ExpiryReason | null); readonly "retry_count"?: number | null; readonly "uuid": string; };
 export type DeliveryRejectedEvent = { readonly "retry_available": boolean; readonly "uuid": string; };
@@ -65,7 +65,7 @@ export type SendMessage = { readonly "attachments"?: ReadonlyArray<string>; read
 export type SendMessageResponse = { readonly "accepted": boolean; readonly "messageId": string; readonly "status": SessionStatus; };
 export type Sequence = number;
 export type SessionCreatedEvent = { readonly "handoff_source_id"?: string | null; readonly "id": string; readonly "parent_session_id"?: string | null; readonly "role"?: string | null; readonly "root_session_id"?: string | null; readonly "working_directory": string; };
-export type SessionInfo = { readonly "agent": Agent; readonly "agentSessionId"?: string | null; readonly "createdAt": number; readonly "idleNudgeEnabled"?: boolean | null; readonly "name": string; readonly "parentSessionId"?: string | null; readonly "projectId": string; readonly "role"?: string | null; readonly "rootSessionId"?: string | null; readonly "sessionId": string; readonly "status": SessionStatus; readonly "subagents"?: (SubagentSummary | null); readonly "workingDirectory": string; };
+export type SessionInfo = { readonly "agent": Agent; readonly "agentSessionId"?: string | null; readonly "createdAt": number; readonly "idleNudgeEnabled"?: boolean | null; readonly "name": string; readonly "parentSessionId"?: string | null; readonly "projectId": string; readonly "role"?: string | null; readonly "rootSessionId"?: string | null; readonly "sessionId": string; readonly "status": SessionStatus; readonly "subagents"?: (SubagentSummary | null); readonly "throwaway"?: boolean; readonly "workingDirectory": string; };
 export type SessionListEvent = ({ readonly "createdAt": number; readonly "kind": "deleted"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "created"; readonly "payload": SessionCreatedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "renamed"; readonly "payload": SessionRenamedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "archived"; readonly "payload": ArchiveChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "idle_nudge_changed"; readonly "payload": IdleNudgeChangedEvent; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "state_summary"; readonly "payload": SessionStatus; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "questions_changed"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; } | { readonly "createdAt": number; readonly "kind": "subagents_changed"; readonly "payload": Empty; readonly "seq": Sequence; readonly "sessionId": string; });
 export type SessionRef = { readonly "sessionId": string; };
 export type SessionRenamedEvent = { readonly "name": string; };
@@ -572,6 +572,10 @@ export const contractSchema = {
           "minLength": 1,
           "pattern": "\\S",
           "type": "string"
+        },
+        "throwaway": {
+          "description": "Set throwaway to true for any chat whose only purpose is a one-off run, such as test runners, probes, evaluation scenarios and scripted fan-out; BobLM deletes it instead of archiving it.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1556,6 +1560,10 @@ export const contractSchema = {
             }
           ],
           "description": "Present on a root chat; absent on a subagent."
+        },
+        "throwaway": {
+          "description": "Deleted instead of archived; the list marks it so the owner knows it will disappear.",
+          "type": "boolean"
         },
         "workingDirectory": {
           "type": "string"

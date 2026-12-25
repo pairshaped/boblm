@@ -39,7 +39,7 @@ pub fn create(conn: impl MutationConnection, params: CreateParams<'_>) -> Result
     )
 }
 
-const LIST_SQL: &str = r"SELECT id, working_directory, agent_session_id, created_at, archived, model, effort, name, applied_model, applied_effort, project_id, agent, account_id, parent_session_id, root_session_id, role, account_key, idle_nudge_enabled, speed, applied_speed FROM sessions ORDER BY position, id";
+const LIST_SQL: &str = r"SELECT id, working_directory, agent_session_id, created_at, archived, model, effort, name, applied_model, applied_effort, project_id, agent, account_id, parent_session_id, root_session_id, role, account_key, idle_nudge_enabled, speed, applied_speed, throwaway FROM sessions ORDER BY position, id";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListRow {
@@ -63,6 +63,7 @@ pub struct ListRow {
     pub idle_nudge_enabled: bool,
     pub speed: Option<String>,
     pub applied_speed: Option<String>,
+    pub throwaway: bool,
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<ListRow>> {
@@ -89,6 +90,7 @@ pub fn list(conn: &Connection) -> Result<Vec<ListRow>> {
             idle_nudge_enabled: row.get(17)?,
             speed: row.get(18)?,
             applied_speed: row.get(19)?,
+            throwaway: row.get(20)?,
         })
     })?;
     rows.collect()
@@ -124,6 +126,53 @@ const SET_ARCHIVED_SQL: &str = r"UPDATE sessions SET archived = ?1 WHERE id = ?2
 pub fn set_archived(conn: impl MutationConnection, params: SetArchivedParams<'_>) -> Result<usize> {
     let conn = conn.as_connection();
     conn.execute(SET_ARCHIVED_SQL, params![params.archived, params.id])
+}
+
+#[derive(Debug)]
+pub struct SetThrowawayParams<'a> {
+    pub throwaway: bool,
+    pub id: &'a str,
+}
+
+const SET_THROWAWAY_SQL: &str = r"UPDATE sessions SET throwaway = ?1 WHERE id = ?2";
+
+pub fn set_throwaway(
+    conn: impl MutationConnection,
+    params: SetThrowawayParams<'_>,
+) -> Result<usize> {
+    let conn = conn.as_connection();
+    conn.execute(SET_THROWAWAY_SQL, params![params.throwaway, params.id])
+}
+
+#[derive(Debug)]
+pub struct IsThrowawayParams<'a> {
+    pub id: &'a str,
+}
+
+const IS_THROWAWAY_SQL: &str = r"SELECT throwaway FROM sessions WHERE id = ?1";
+
+pub fn is_throwaway(conn: &Connection, params: IsThrowawayParams<'_>) -> Result<Vec<bool>> {
+    let mut stmt = conn.prepare_cached(IS_THROWAWAY_SQL)?;
+    let rows = stmt.query_map(params![params.id], |row| row.get(0))?;
+    rows.collect()
+}
+
+#[derive(Debug)]
+pub struct ThrowawaySubagentsParams<'a> {
+    pub root_session_id: &'a str,
+}
+
+const THROWAWAY_SUBAGENTS_SQL: &str = r"SELECT id FROM sessions
+WHERE throwaway = 1 AND (root_session_id = ?1 OR parent_session_id = ?1)
+ORDER BY created_at, id";
+
+pub fn throwaway_subagents(
+    conn: &Connection,
+    params: ThrowawaySubagentsParams<'_>,
+) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(THROWAWAY_SUBAGENTS_SQL)?;
+    let rows = stmt.query_map(params![params.root_session_id], |row| row.get(0))?;
+    rows.collect()
 }
 
 #[derive(Debug)]

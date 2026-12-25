@@ -63,6 +63,7 @@ fn child(store: &Store) {
             resolved: None,
             working_directory: None,
             account_key: None,
+            throwaway: false,
         })
         .unwrap();
 }

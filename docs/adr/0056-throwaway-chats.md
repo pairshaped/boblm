@@ -1,0 +1,44 @@
+# 0056: Throwaway chats
+
+Agents create chats for one-off work (test runners, probes, evaluation scenarios, scripted
+fan-out) and then archive them. A throwaway chat is deleted instead, so nothing piles up in the
+archive (ADR 0055) and nobody has to remember the second step.
+
+## The flag
+
+`sessions.throwaway` is a durable boolean, default off. It is set when the chat is created:
+
+- `createSession` over HTTP and the `spawn_peer` tool take an optional `throwaway`, default false.
+- `spawn_subagent` takes the same field and defaults it to true. A caller passes false for a
+  subagent whose transcript is worth keeping.
+- A cross-provider replacement inherits the flag from its source (ADR 0054).
+
+`SessionInfo.throwaway` carries it to the browser, which marks the chat in the list.
+
+## Archive becomes delete
+
+Every archive request goes through `archive_cascade`: the web Archive action, the HTTP
+`archiveSession` command and the `archive_peer` tool. For a throwaway chat it runs the normal
+delete (ADR 0030), which stops the agent and its jobs first, and reports that the chat was deleted.
+The HTTP reply carries the chat's last status marked archived; the list stream's deletion event
+removes the chat from every browser. `archive_peer` replies with `deleted: true`.
+
+Archiving a root also deletes its throwaway subagents before archiving the root and its other
+subagents. Deleting a root deletes all its subagents, as for any chat. A throwaway chat is never
+archived, so it never counts toward either archive limit.
+
+A throwaway handoff source keeps the ordinary handoff lifecycle: the server archives it and
+deletes it a week later, because the replacement's first message refers to it. Handoff already
+repoints the source's subagents to the replacement, so deleting the source takes no subagents
+with it, and deleting the replacement root deletes them.
+
+## What does not apply
+
+There is no idle sweep. A throwaway subagent stays while its root is active, so a parent can
+reuse it with `ping_peer` between rounds; the idle-subagent backstop (ADR 0043) skips it.
+Pinging a subagent that has been deleted fails with a message to spawn a new one.
+
+## Display
+
+The sidebar status line says `throwaway` under such a chat, with a tooltip that it is deleted
+instead of archived.

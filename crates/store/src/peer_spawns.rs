@@ -25,6 +25,8 @@ pub struct PeerSpawn {
     pub working_directory: Option<String>,
     /// Codex account key chosen for this chat; null keeps the inherited home.
     pub account_key: Option<String>,
+    /// Deleted instead of archived (ADR 0056).
+    pub throwaway: bool,
 }
 pub struct PeerSpawnReceipt {
     pub caller: String,
@@ -156,6 +158,15 @@ impl crate::Store {
                 crate::sessions::sql::SetAccountKeyParams {
                     id: &request.request_id,
                     account_key: Some(account_key),
+                },
+            )?;
+        }
+        if request.throwaway {
+            crate::sessions::sql::set_throwaway(
+                &tx,
+                crate::sessions::sql::SetThrowawayParams {
+                    id: &request.request_id,
+                    throwaway: true,
                 },
             )?;
         }

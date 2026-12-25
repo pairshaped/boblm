@@ -93,6 +93,7 @@ async fn fixture() -> Fixture {
                 resolved: resolved.map(str::to_owned),
                 working_directory: None,
                 account_key: account.map(str::to_owned),
+                throwaway: false,
             })
             .unwrap();
     }

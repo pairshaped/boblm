@@ -278,6 +278,7 @@ mod tests {
                 resolved: None,
                 working_directory: None,
                 account_key: None,
+                throwaway: false,
             };
             self.store.spawn_peer(request()).unwrap();
             self.app.spawn_peer(request()).await.unwrap();

@@ -4,7 +4,7 @@ The owner keeps few archived chats. Agents had archived thousands of one-off cha
 filled the sidebar and grew the `listSessions` reply past the browser's 1 MiB limit. Two limits
 in `crates/tuning` now cap the archive.
 
-- `ARCHIVED_CHAT_LIMIT` (100): archived chats across every project, subagents included.
+- `ARCHIVED_CHAT_LIMIT` (100): archived chats across every project, subagents included. Throwaway chats (ADR 0056) are never archived, so they never count.
 - `ARCHIVED_SUBAGENT_LIMIT_PER_CHAT` (5): archived subagents one root chat may keep. Archiving
   a root never counts against its own limit.
 

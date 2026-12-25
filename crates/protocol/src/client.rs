@@ -200,6 +200,9 @@ pub struct CreateSession {
     /// Must be a model in the catalog; the model decides the agent.
     pub model: String,
     pub effort: Option<String>,
+    /// Set throwaway to true for any chat whose only purpose is a one-off run, such as test runners, probes, evaluation scenarios and scripted fan-out; BobLM deletes it instead of archiving it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub throwaway: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -793,6 +796,9 @@ pub struct SessionInfo {
     /// Present on root chats, which can opt out of idle nudges.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle_nudge_enabled: Option<bool>,
+    /// Deleted instead of archived; the list marks it so the owner knows it will disappear.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub throwaway: bool,
     pub created_at: i64,
     pub status: SessionStatus,
 }

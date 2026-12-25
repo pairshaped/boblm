@@ -635,6 +635,7 @@ mod tests {
                 resolved: None,
                 working_directory: None,
                 account_key: None,
+                throwaway: false,
             })
             .unwrap();
         let question = "20000000-0000-4000-8000-000000000811";

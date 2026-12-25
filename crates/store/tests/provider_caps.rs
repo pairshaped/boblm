@@ -36,6 +36,7 @@ fn request(
         resolved: None,
         working_directory: None,
         account_key: account.map(str::to_owned),
+        throwaway: false,
     }
 }
 

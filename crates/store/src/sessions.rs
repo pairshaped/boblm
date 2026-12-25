@@ -154,10 +154,29 @@ impl Store {
         new: NewSession<'_>,
         account_key: Option<&str>,
     ) -> Result<()> {
+        self.create_session_with(new, account_key, false)
+    }
+
+    /// Like `create_session_on_account`; a throwaway chat is deleted instead of archived (ADR 0056).
+    pub fn create_session_with(
+        &self,
+        new: NewSession<'_>,
+        account_key: Option<&str>,
+        throwaway: bool,
+    ) -> Result<()> {
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
         let tx = conn.transaction()?;
         let project = crate::projects::lookup(&tx, new.project_id)?;
         insert(&tx, &project, &new, true)?;
+        if throwaway {
+            sql::set_throwaway(
+                &tx,
+                sql::SetThrowawayParams {
+                    id: new.id,
+                    throwaway: true,
+                },
+            )?;
+        }
         if let Some(key) = account_key {
             sql::set_account_key(
                 &tx,
@@ -305,6 +324,37 @@ impl Reader {
                 .pop()
                 .ok_or(rusqlite::Error::QueryReturnedNoRows)?,
         )
+    }
+}
+
+impl Reader {
+    /// Whether the chat is deleted instead of archived. A missing chat is not.
+    pub fn is_throwaway(&self, id: &str) -> Result<bool> {
+        Ok(
+            sql::is_throwaway(&self.conn, sql::IsThrowawayParams { id })?
+                .first()
+                .copied()
+                .unwrap_or(false),
+        )
+    }
+    /// Whether a later chat took over from this one in a cross-provider handoff.
+    pub fn is_handoff_source(&self, id: &str) -> Result<bool> {
+        Ok(
+            sql::is_handoff_source(&self.conn, sql::IsHandoffSourceParams { id })?
+                .first()
+                .copied()
+                .unwrap_or(0)
+                > 0,
+        )
+    }
+    /// A root's throwaway subagents, oldest first.
+    pub fn throwaway_subagents(&self, root: &str) -> Result<Vec<String>> {
+        Ok(sql::throwaway_subagents(
+            &self.conn,
+            sql::ThrowawaySubagentsParams {
+                root_session_id: root,
+            },
+        )?)
     }
 }
 

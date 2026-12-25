@@ -32,7 +32,8 @@ fn child(store: &Store) -> String {
             resolved: None,
             working_directory: None,
             account_key: None,
-        })
+        throwaway: false,
+})
         .unwrap();
     id.into()
 }

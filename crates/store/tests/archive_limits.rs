@@ -41,6 +41,7 @@ fn subagent(store: &Store, project: &str, root: &str, n: usize) -> String {
             resolved: None,
             working_directory: None,
             account_key: None,
+            throwaway: false,
         })
         .unwrap();
     id

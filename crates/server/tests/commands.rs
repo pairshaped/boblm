@@ -1455,3 +1455,61 @@ async fn archiving_past_the_limit_is_refused_with_a_plain_sentence() {
     assert_eq!(last["status"]["archived"], false);
     app.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn archiving_a_throwaway_chat_deletes_it_and_a_normal_chat_still_archives() {
+    let (temp, app, router) = app().await;
+    command(
+        &router,
+        "addProject",
+        serde_json::json!({"projectId":P1,"path":temp.path()}),
+    )
+    .await;
+    for (id, throwaway) in [("temp", true), ("normal", false)] {
+        let (status, reply) = command(
+            &router,
+            "createSession",
+            serde_json::json!({"sessionId":id,"projectId":P1,"model":"sonnet","effort":null,"throwaway":throwaway}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{reply}");
+        assert_eq!(reply["throwaway"] == true, throwaway, "{reply}");
+    }
+    let (_, list) = command(&router, "listSessions", serde_json::json!({})).await;
+    let temp_entry = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["sessionId"] == "temp")
+        .unwrap();
+    assert_eq!(temp_entry["throwaway"], true, "the list marks it");
+    let (status, reply) = command(
+        &router,
+        "archiveSession",
+        serde_json::json!({"sessionId":"temp"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(reply["status"]["archived"], true);
+    let (status, reply) = command(
+        &router,
+        "archiveSession",
+        serde_json::json!({"sessionId":"normal"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let (_, list) = command(&router, "listSessions", serde_json::json!({})).await;
+    let ids: Vec<_> = list["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            (
+                s["sessionId"].as_str().unwrap(),
+                s["status"]["archived"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(ids, [("normal", serde_json::json!(true))], "{list}");
+    app.shutdown().await.unwrap();
+}

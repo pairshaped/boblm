@@ -287,6 +287,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             failures: 0,
             report_failures: 1,
         }),
+        throwaway: true,
         created_at: 1,
         status: status.clone(),
     };
@@ -304,6 +305,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (
             "CreateSession",
             json!({"sessionId":"s","projectId":"20000000-0000-4000-8000-000000000001","model":"sonnet","effort":null}),
+        ),
+        (
+            "CreateSession",
+            json!({"sessionId":"t","projectId":"20000000-0000-4000-8000-000000000001","model":"sonnet","effort":null,"throwaway":true}),
         ),
         (
             "SendMessage",

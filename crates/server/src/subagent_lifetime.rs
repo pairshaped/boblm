@@ -63,7 +63,10 @@ impl App {
             let blocked = tokio::task::spawn_blocking(move || {
                 let reader = store.reader()?;
                 Ok::<_, boblm_store::Error>(
-                    reader.pending_question_count(&child)? > 0
+                    // A throwaway subagent stays while its root is active so the parent can
+                    // ping it again; it goes when it or its root is archived (ADR 0056).
+                    reader.is_throwaway(&child)?
+                        || reader.pending_question_count(&child)? > 0
                         || reader.has_pending_subagent_report(&child)?,
                 )
             })
@@ -205,6 +208,9 @@ mod tests {
     }
     impl Harness {
         async fn new() -> Self {
+            Self::with(false).await
+        }
+        async fn with(throwaway: bool) -> Self {
             let temp = tempfile::tempdir().unwrap();
             let store = Store::open(temp.path().join("lifetime.sqlite")).unwrap();
             store.create_session("root", "/fake", 1).unwrap();
@@ -237,6 +243,7 @@ mod tests {
                     resolved: None,
                     working_directory: None,
                     account_key: None,
+                    throwaway,
                 })
                 .unwrap();
             store.transition(&child, "queued", "started").unwrap();
@@ -326,6 +333,19 @@ mod tests {
             .unwrap();
         assert_eq!(pruned, 1);
         assert!(h.store.reader().unwrap().session_deleted(&h.child).unwrap());
+        h.app.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_throwaway_subagent_is_not_archived_by_the_idle_backstop_while_its_root_is_active() {
+        let h = Harness::with(true).await;
+        let start = crate::schedule::now_ms();
+        h.activity(start);
+        let long_after = start + millis(boblm_tuning::SUBAGENT_IDLE_ARCHIVE_AGE) * 10;
+        let (archived, pruned) = h.app.sweep_subagent_lifetime(long_after).await.unwrap();
+        assert_eq!((archived, pruned), (0, 0));
+        assert!(!h.archived());
+        assert!(!h.store.reader().unwrap().session_deleted(&h.child).unwrap());
         h.app.shutdown().await.unwrap();
     }
 

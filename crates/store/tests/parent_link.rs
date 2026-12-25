@@ -33,6 +33,7 @@ fn spawn_subagent(store: &Store, project_id: &str, id: &str) {
             resolved: None,
             working_directory: None,
             account_key: None,
+            throwaway: false,
         })
         .unwrap();
 }
@@ -163,7 +164,8 @@ fn role_spawn_receipt_keeps_the_resolved_choice_and_old_sql_still_runs() {
             ),
             working_directory: None,
             account_key: Some("codex-plan".into()),
-        })
+        throwaway: false,
+})
         .unwrap();
     let session = store
         .reader()
@@ -263,7 +265,8 @@ fn stored_reviewer_codex_plan_receipt_parses() {
             ),
             working_directory: None,
             account_key: Some("codex-plan".into()),
-        })
+        throwaway: false,
+})
         .unwrap();
     let session = store
         .reader()

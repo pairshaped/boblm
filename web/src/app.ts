@@ -4560,8 +4560,12 @@ export function view(model: Model): VNode<Model> {
                         ? `${subagents.open} subagent${subagents.open === 1 ? "" : "s"}`
                         : "",
                       alerts ? "!" : "",
+                      s.throwaway ? "throwaway" : "",
                     ].filter(Boolean);
                     const statusTitle = [
+                      s.throwaway
+                        ? "Throwaway chat: it is deleted instead of archived"
+                        : "",
                       !s.status.archived && s.status.queued
                         ? `${s.status.queued} ${queueWord(s.status)} message${s.status.queued === 1 ? "" : "s"}`
                         : "",

@@ -22,6 +22,12 @@ use tower_http::{
 };
 
 pub type ApiResult<T> = Result<Json<T>, ApiError>;
+/// What an archive request did to the chat (ADR 0056).
+pub enum ArchiveOutcome {
+    Archived,
+    /// The chat was a throwaway, so it was deleted. Carries its last status when it could be read.
+    Deleted(Option<Box<SessionStatus>>),
+}
 #[derive(Debug)]
 pub struct ApiError(
     pub(crate) StatusCode,
@@ -544,8 +550,37 @@ impl App {
         Ok(status)
     }
     /// Archive a root and stop its subagent runners too. The store also cascades the
-    /// database rows, so a runner that is not attached still ends archived.
-    pub(crate) async fn archive_cascade(&self, id: &str, archived: bool) -> Result<(), ApiError> {
+    /// database rows, so a runner that is not attached still ends archived. A throwaway chat is
+    /// deleted instead (ADR 0056), and so are a root's throwaway subagents.
+    pub(crate) async fn archive_cascade(
+        self: &Arc<Self>,
+        id: &str,
+        archived: bool,
+    ) -> Result<ArchiveOutcome, ApiError> {
+        if archived {
+            let (store, chat) = (self.store.clone(), id.to_owned());
+            let (throwaway, source, throwaway_subagents) =
+                tokio::task::spawn_blocking(move || -> Result<_, boblm_store::Error> {
+                    let reader = store.reader()?;
+                    Ok((
+                        reader.is_throwaway(&chat)?,
+                        reader.is_handoff_source(&chat)?,
+                        reader.throwaway_subagents(&chat)?,
+                    ))
+                })
+                .await
+                .map_err(ApiError::internal)??;
+            // A handoff source keeps the normal handoff lifecycle: its replacement's message
+            // refers to it, and the server deletes it a week after the handoff.
+            if throwaway && !source {
+                let status = self.status_with_account_for(id).await.ok().map(Box::new);
+                delete_chat(self, id.to_owned()).await?;
+                return Ok(ArchiveOutcome::Deleted(status));
+            }
+            for subagent in throwaway_subagents {
+                delete_chat(self, subagent).await?;
+            }
+        }
         let (id, _, _) = self
             .deliver(id, |handle| async move { handle.archive(archived).await })
             .await?;
@@ -576,7 +611,12 @@ impl App {
                 }
             }
         }
-        Ok(())
+        Ok(ArchiveOutcome::Archived)
+    }
+    /// A chat's status for a reply, read before the chat is deleted.
+    async fn status_with_account_for(&self, id: &str) -> Result<SessionStatus, ApiError> {
+        let handle = self.handle(id).await?;
+        self.status_with_account(&handle, id).await
     }
     pub(crate) async fn info(&self, session: Session) -> Result<SessionInfo, ApiError> {
         let handle = self.handle(&session.id).await?;
@@ -616,6 +656,7 @@ impl App {
             role: session.role,
             idle_nudge_enabled: subagents.is_some().then_some(session.idle_nudge_enabled),
             subagents,
+            throwaway: session.throwaway,
             created_at: session.created_at,
             status,
         })
@@ -1008,7 +1049,7 @@ async fn create_session(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<
         let account_key = if agent.as_str() == "claude" {
             Some(crate::claude_account::choose_plan(&store, enabled.plan, crate::schedule::now_ms() / 1000).map_err(ApiError::invalid)?)
         } else { None };
-        store.create_session_on_account(boblm_store::NewSession {
+        store.create_session_with(boblm_store::NewSession {
             name: &request.name,
             id: &id,
             project_id: &project_id,
@@ -1017,7 +1058,7 @@ async fn create_session(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<
             effort: request.effort.as_deref(),
             speed: None,
             created_at: crate::schedule::now_ms(),
-        }, account_key)?;
+        }, account_key, request.throwaway)?;
         store
             .reader()?
             .sessions()?
@@ -1333,7 +1374,18 @@ macro_rules! session_command {
 session_command!(stop_session, stop);
 async fn archive_session(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<CommandResponse> {
     let request: SessionRef = body(&bytes)?;
-    app.archive_cascade(&request.session_id, true).await?;
+    if let ArchiveOutcome::Deleted(last) = app.archive_cascade(&request.session_id, true).await? {
+        // The chat is gone, so there is no live status to read. Report what it last was,
+        // archived; the list stream's deletion event removes it from every browser.
+        let mut status = last.ok_or_else(|| {
+            ApiError::internal(format!(
+                "Chat {} was deleted but its last status could not be read",
+                request.session_id
+            ))
+        })?;
+        status.archived = true;
+        return Ok(Json(CommandResponse { status: *status }));
+    }
     let handle = app.delivery_handle(&request.session_id).await?;
     Ok(Json(CommandResponse {
         status: wire_status(handle.status().await?)?,

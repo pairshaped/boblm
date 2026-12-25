@@ -4,13 +4,24 @@ VALUES (@id, @name, @working_directory, @project_id, @agent, @model, @effort, @m
         (SELECT COALESCE(MAX(position), 0) + 1 FROM sessions WHERE project_id = @project_id));
 
 -- func: list
-SELECT id, working_directory, agent_session_id, created_at, archived, model, effort, name, applied_model, applied_effort, project_id, agent, account_id, parent_session_id, root_session_id, role, account_key, idle_nudge_enabled, speed, applied_speed FROM sessions ORDER BY position, id;
+SELECT id, working_directory, agent_session_id, created_at, archived, model, effort, name, applied_model, applied_effort, project_id, agent, account_id, parent_session_id, root_session_id, role, account_key, idle_nudge_enabled, speed, applied_speed, throwaway FROM sessions ORDER BY position, id;
 
 -- func: set_agent_session
 UPDATE sessions SET agent_session_id = @agent_session_id WHERE id = @id;
 
 -- func: set_archived
 UPDATE sessions SET archived = @archived WHERE id = @id;
+
+-- func: set_throwaway
+UPDATE sessions SET throwaway = @throwaway WHERE id = @id;
+
+-- func: is_throwaway
+SELECT throwaway FROM sessions WHERE id = @id;
+
+-- func: throwaway_subagents
+SELECT id FROM sessions
+WHERE throwaway = 1 AND (root_session_id = @root_session_id OR parent_session_id = @root_session_id)
+ORDER BY created_at, id;
 
 -- func: set_model_effort
 UPDATE sessions SET model = @model, effort = @effort, speed = @speed WHERE id = @id;

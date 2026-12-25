@@ -44,6 +44,16 @@
     }
   },
   {
+    "type": "CreateSession",
+    "value": {
+      "effort": null,
+      "model": "sonnet",
+      "projectId": "20000000-0000-4000-8000-000000000001",
+      "sessionId": "t",
+      "throwaway": true
+    }
+  },
+  {
     "type": "SendMessage",
     "value": {
       "content": "hello",
@@ -352,6 +362,7 @@
             "questions": 1,
             "reportFailures": 1
           },
+          "throwaway": true,
           "workingDirectory": "/host/project"
         }
       ],
@@ -408,6 +419,7 @@
         "questions": 1,
         "reportFailures": 1
       },
+      "throwaway": true,
       "workingDirectory": "/host/project"
     }
   },

@@ -253,6 +253,7 @@ impl Harness {
                 resolved: Some(resolved),
                 working_directory: None,
                 account_key: account_key.map(str::to_owned),
+                throwaway: false,
             })
             .unwrap();
         Self::from_store(temp, store, None, agent)

@@ -388,6 +388,16 @@ impl Store {
                 account_key: Some(&request.account_key),
             },
         )?;
+        // The replacement inherits throwaway; the source keeps the normal handoff lifecycle.
+        if source_row.throwaway {
+            sessions::sql::set_throwaway(
+                &tx,
+                sessions::sql::SetThrowawayParams {
+                    id: &replacement,
+                    throwaway: true,
+                },
+            )?;
+        }
         enqueue(&tx, &replacement, &bootstrap, "user", &text, now)?;
         let consumed = sql::reconcile_consumed(&tx, sql::ReconcileConsumedParams { source })?;
         for uuid in consumed {

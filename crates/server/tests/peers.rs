@@ -122,6 +122,7 @@ async fn list_peers_labels_subagents_and_archiving_a_root_cascades() {
             resolved: None,
             working_directory: None,
             account_key: None,
+            throwaway: false,
         })
         .unwrap();
     let token = "peer-test-owner-token-only";
@@ -1046,6 +1047,7 @@ async fn a_parent_reopens_its_own_archived_subagent_but_another_chat_cannot() {
             resolved: None,
             working_directory: None,
             account_key: None,
+            throwaway: false,
         })
         .unwrap();
     store.transition(child, "queued", "started").unwrap();
@@ -1163,6 +1165,7 @@ async fn the_root_reports_subagent_state_and_answers_its_questions() {
             resolved: None,
             working_directory: None,
             account_key: None,
+            throwaway: false,
         })
         .unwrap();
     store.transition(child, "queued", "started").unwrap();
@@ -2668,6 +2671,7 @@ async fn a_subagent_asking_for_a_reviewer_is_told_to_message_its_parent() {
             resolved: None,
             working_directory: None,
             account_key: None,
+            throwaway: false,
         })
         .unwrap();
     let (inputs, _received) = tokio::sync::mpsc::unbounded_channel();
@@ -3059,6 +3063,7 @@ async fn retired_grunt_sessions_and_receipts_still_load_and_display() {
             resolved: Some(receipt.to_string()),
             working_directory: None,
             account_key: None,
+            throwaway: false,
         })
         .unwrap();
     let saved = store
@@ -3843,5 +3848,204 @@ async fn archive_peer_refuses_at_the_archived_chat_limit_and_says_to_delete() {
         .find(|session| session.id == "extra")
         .unwrap();
     assert!(!still_active.archived);
+    app.shutdown().await.unwrap();
+}
+
+fn text_of(reply: &serde_json::Value) -> String {
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn subagents_default_to_throwaway_and_archiving_one_or_its_root_deletes_it() {
+    let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
+    let store = Store::open(temp.path().join("throwaway.sqlite")).unwrap();
+    store
+        .create_session("caller", temp.path().to_str().unwrap(), 1)
+        .unwrap();
+    spend_codex_plan(&store);
+    store
+        .set_session_account(
+            "caller",
+            Some(
+                &boblm_claude_driver::account::account_id()
+                    .unwrap_or_else(|| "claude-account".into()),
+            ),
+        )
+        .unwrap();
+    let (inputs, _received) = tokio::sync::mpsc::unbounded_channel();
+    let token = "peer-test-owner-token-only";
+    let app = App::open(
+        store.clone(),
+        Arc::new(SpawnFactory { inputs }),
+        token.into(),
+    )
+    .await
+    .unwrap();
+    app.set_role_subagents_enabled_for_tests(true);
+    app.set_claude_accounts_for_tests(
+        &[boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A],
+        &[boblm_tuning::CLAUDE_ACCOUNT_KEY_API_A],
+    );
+    let router = app.router(Some(temp.path().into()));
+    let spawn = |id: &str, extra: serde_json::Value| {
+        let mut args = serde_json::json!({"title":"Child","requestId":id,"message":"work","role":"implementer"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        args
+    };
+    let by_default = "00000000-0000-4000-8000-000000000201";
+    let kept = "00000000-0000-4000-8000-000000000202";
+    let explicit = "00000000-0000-4000-8000-000000000203";
+    let first = tool_value(
+        &call(
+            &router,
+            token,
+            "caller",
+            "spawn_subagent",
+            spawn(by_default, serde_json::json!({})),
+        )
+        .await,
+    );
+    assert_eq!(
+        first["session"]["throwaway"], true,
+        "the default is throwaway"
+    );
+    let second = tool_value(
+        &call(
+            &router,
+            token,
+            "caller",
+            "spawn_subagent",
+            spawn(kept, serde_json::json!({"throwaway":false})),
+        )
+        .await,
+    );
+    assert!(
+        second["session"].get("throwaway").is_none(),
+        "false opts out"
+    );
+    tool_value(
+        &call(
+            &router,
+            token,
+            "caller",
+            "spawn_subagent",
+            spawn(explicit, serde_json::json!({"throwaway":true})),
+        )
+        .await,
+    );
+    // A retry of the same arguments is the same chat.
+    let again = tool_value(
+        &call(
+            &router,
+            token,
+            "caller",
+            "spawn_subagent",
+            spawn(by_default, serde_json::json!({})),
+        )
+        .await,
+    );
+    assert_eq!(again["alreadyAccepted"], true);
+    // Peers default to keeping their chat, and can be flagged.
+    let plain = "00000000-0000-4000-8000-000000000204";
+    let flagged = "00000000-0000-4000-8000-000000000205";
+    for (id, extra) in [
+        (plain, serde_json::json!({})),
+        (flagged, serde_json::json!({"throwaway":true})),
+    ] {
+        let mut args = serde_json::json!({"title":"Peer","requestId":id,"message":"work","model":"opus","effort":"high"});
+        args.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        tool_value(&call(&router, token, "caller", "spawn_peer", args).await);
+    }
+    let reader = store.reader().unwrap();
+    assert!(!reader.is_throwaway(plain).unwrap());
+    assert!(reader.is_throwaway(flagged).unwrap());
+
+    // Archiving a throwaway subagent deletes it, and pinging it afterwards says to spawn a new one.
+    let archived = tool_value(
+        &call(
+            &router,
+            token,
+            "caller",
+            "archive_peer",
+            serde_json::json!({"sessionIdPrefix":by_default}),
+        )
+        .await,
+    );
+    assert_eq!(archived["deleted"], true);
+    assert!(reader.session_deleted(by_default).unwrap());
+    let ping = call(
+        &router,
+        token,
+        "caller",
+        "ping_peer",
+        serde_json::json!({"sessionIdPrefix":by_default,"messageId":uuid::Uuid::new_v4().to_string(),"message":"more"}),
+    )
+    .await;
+    assert_eq!(ping["result"]["isError"], true);
+    assert!(text_of(&ping).contains("Spawn a new chat"), "{ping}");
+
+    // The archived-chat limit does not apply to throwaways, which are never archived.
+    for index in 0..boblm_tuning::ARCHIVED_CHAT_LIMIT {
+        let id = format!("old-{index}");
+        store.create_session(&id, "/old", 1).unwrap();
+        store.set_archived(&id, true).unwrap();
+    }
+    let at_limit = call(
+        &router,
+        token,
+        "caller",
+        "archive_peer",
+        serde_json::json!({"sessionIdPrefix":explicit}),
+    )
+    .await;
+    assert_eq!(at_limit["result"]["isError"], false, "{at_limit}");
+    assert!(reader.session_deleted(explicit).unwrap());
+    for index in 0..boblm_tuning::ARCHIVED_CHAT_LIMIT {
+        store.delete_session(&format!("old-{index}")).unwrap();
+    }
+
+    // Archiving the root deletes its remaining throwaway subagent and archives the kept one.
+    let again = "00000000-0000-4000-8000-000000000206";
+    tool_value(
+        &call(
+            &router,
+            token,
+            "caller",
+            "spawn_subagent",
+            spawn(again, serde_json::json!({})),
+        )
+        .await,
+    );
+    let owner_archive = router
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/commands/archiveSession")
+                .header("Authorization", format!("Bearer {token}"))
+                .header("Content-Type", "application/json")
+                .body(Body::from(r#"{"sessionId":"caller"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(owner_archive.status(), StatusCode::OK);
+    assert!(
+        reader.session_deleted(again).unwrap(),
+        "the throwaway subagent went with the archive"
+    );
+    let rows = reader.sessions().unwrap();
+    assert!(rows.iter().find(|row| row.id == "caller").unwrap().archived);
+    assert!(
+        rows.iter().find(|row| row.id == kept).unwrap().archived,
+        "a subagent spawned with throwaway=false is archived as before"
+    );
     app.shutdown().await.unwrap();
 }

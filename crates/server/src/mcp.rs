@@ -188,6 +188,8 @@ struct SpawnArgs {
     difficulty: Option<String>,
     /// The project to create the chat in, from list_projects. Omit or null for your own project.
     project_id: Option<String>,
+    /// Set throwaway to true for any chat whose only purpose is a one-off run, such as test runners, probes, evaluation scenarios and scripted fan-out; BobLM deletes it instead of archiving it. Defaults to false.
+    throwaway: Option<bool>,
 }
 #[derive(serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -205,10 +207,14 @@ struct SpawnSubagentArgs {
     difficulty: Option<String>,
     /// Optional folder inside your project. Defaults to your working folder.
     working_directory: Option<String>,
+    /// Set throwaway to true for any chat whose only purpose is a one-off run, such as test runners, probes, evaluation scenarios and scripted fan-out; BobLM deletes it instead of archiving it. Defaults to true for a subagent: it is deleted when it is archived, or when its root chat is archived or deleted. Pass false for a subagent whose transcript is worth keeping.
+    throwaway: Option<bool>,
 }
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PlainSpawnArguments<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    throwaway: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     speed: Option<&'a str>,
     request_id: &'a str,
@@ -221,6 +227,8 @@ struct PlainSpawnArguments<'a> {
 #[derive(serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RoleSpawnArguments<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    throwaway: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     speed: Option<&'a str>,
     request_id: &'a str,
@@ -346,6 +354,8 @@ struct RoleSpawnRequest {
     project_id: Option<String>,
     working_directory: Option<String>,
     visible_root: bool,
+    /// Deleted instead of archived (ADR 0056).
+    throwaway: bool,
     arguments: String,
 }
 
@@ -518,6 +528,7 @@ async fn spawn_role(
             resolved: Some(route_value.to_string()),
             working_directory,
             account_key: crate::role_spawn::account_key_for_route(&route).map(str::to_owned),
+            throwaway: request.throwaway,
         })
         .await?;
     let stored = {
@@ -767,7 +778,7 @@ impl Peers {
         }.await)
     }
     #[tool(
-        description = "Stop and archive a session, preserving its history, resume ID, model and effort. Omit sessionIdPrefix for this session. Self-archive may close the connection before a reply; inspect from another session before retrying. Never deletes sessions. At most 100 chats are archived at once and one root keeps at most 5 archived subagents; past either limit this is refused, so use delete_chat for chats you do not need to keep."
+        description = "Stop and archive a session, preserving its history, resume ID, model and effort. Omit sessionIdPrefix for this session. Self-archive may close the connection before a reply; inspect from another session before retrying. Deletes a throwaway chat instead of archiving it (the reply says deleted). At most 100 chats are archived at once and one root keeps at most 5 archived subagents; past either limit this is refused, so use delete_chat for chats you do not need to keep."
     )]
     async fn archive_peer(
         &self,
@@ -777,8 +788,10 @@ impl Peers {
         result(async {
             let id=args.session_id_prefix.unwrap_or(caller(&context)?);
             let session=self.resolve(&id).await?;
-            self.app.archive_cascade(&session.id, true).await.map_err(|e|e.to_string())?;
-            Ok(serde_json::json!({"sessionId":session.id,"archived":true,"historyRetained":true}))
+            match self.app.archive_cascade(&session.id, true).await.map_err(|e|e.to_string())? {
+                crate::app::ArchiveOutcome::Archived => Ok(serde_json::json!({"sessionId":session.id,"archived":true,"historyRetained":true})),
+                crate::app::ArchiveOutcome::Deleted(_) => Ok(serde_json::json!({"sessionId":session.id,"archived":false,"deleted":true,"historyRetained":false,"note":"This chat was a throwaway, so it was deleted instead of archived."})),
+            }
         }.await)
     }
     #[tool(
@@ -893,7 +906,7 @@ impl Peers {
         )
     }
     #[tool(
-        description = "Create a chat with a required title and accept its first work message immediately. Provider account caps count all open chats, including owner chats, and only stop agents from starting more. A role request falls through full providers; an explicit model request is refused when its provider is full. Archive finished chats to free slots. Use role planner for a new top-level chat with optional difficulty simple or hard. For a small Bean, use spawn_subagent with role implementer directly. Use an explicit model and effort only when requested instead of a role. BobLM picks each role's model, effort and account from current plan usage. A role spawn is resolved once and stored on the receipt, so an identical retry never re-resolves. Role spawn_peer creates a visible root chat; use spawn_subagent for a hidden subagent. Supply a fresh requestId UUID; an identical explicit retry returns the same child and never replays held or uncertain input. The title is part of the retry identity, so a different title with the same requestId conflicts. accepted means persisted, not consumed. Inspect the returned session if dispatchFailed is true."
+        description = "Create a chat with a required title and accept its first work message immediately. Provider account caps count all open chats, including owner chats, and only stop agents from starting more. A role request falls through full providers; an explicit model request is refused when its provider is full. Archive finished chats to free slots. Use role planner for a new top-level chat with optional difficulty simple or hard. For a small Bean, use spawn_subagent with role implementer directly. Use an explicit model and effort only when requested instead of a role. BobLM picks each role's model, effort and account from current plan usage. A role spawn is resolved once and stored on the receipt, so an identical retry never re-resolves. Role spawn_peer creates a visible root chat; use spawn_subagent for a hidden subagent. Supply a fresh requestId UUID; an identical explicit retry returns the same child and never replays held or uncertain input. The title is part of the retry identity, so a different title with the same requestId conflicts. accepted means persisted, not consumed. Inspect the returned session if dispatchFailed is true. Set throwaway to true for any chat whose only purpose is a one-off run, such as test runners, probes, evaluation scenarios and scripted fan-out; BobLM deletes it instead of archiving it. Defaults to false here."
     )]
     async fn spawn_peer(
         &self,
@@ -923,6 +936,7 @@ impl Peers {
                     difficulty: difficulty.as_str(),
                     project_id: args.project_id.as_deref(),
                     working_directory: None,
+                    throwaway: args.throwaway,
                 }).map_err(|e| e.to_string())?;
                 return spawn_role(
                     &self.app,
@@ -937,6 +951,7 @@ impl Peers {
                         project_id: args.project_id,
                         working_directory: None,
                         visible_root: true,
+                        throwaway: args.throwaway.unwrap_or(false),
                         arguments,
                     },
                 )
@@ -974,6 +989,7 @@ impl Peers {
                 model,
                 effort,
                 project_id: args.project_id.as_deref(),
+                throwaway: args.throwaway,
             }).map_err(|e|e.to_string())?;
             let content=crate::role_spawn::with_reply_trailer(&format!("Task from boblm session {caller}:\n\n{}",args.message), crate::role_spawn::ReplyTrailer::Peer);
             let created_at=unix_ms();
@@ -989,13 +1005,13 @@ impl Peers {
                     crate::claude_account::choose_plan_for_spawn(&store, enabled.plan, created_at / 1000).map(|key| Some(key.into()))
                 }).await.map_err(|error| format!("Could not choose a Claude account: {error}. Try again after storage is available."))??
             } else { None };
-            let (session,created)=self.app.spawn_peer(boblm_store::PeerSpawn{request_id:args.request_id.clone(),caller,arguments,project_id:project.id.clone(),agent:agent.as_str().into(),model:model.to_owned(),effort:effort.to_owned(),speed:args.speed.and_then(SpawnSpeed::tier).map(str::to_owned),title:args.title,content,created_at,parent_session_id:None,root_session_id:None,role:None,resolved:None,working_directory:None,account_key}).await?;
+            let (session,created)=self.app.spawn_peer(boblm_store::PeerSpawn{request_id:args.request_id.clone(),caller,arguments,project_id:project.id.clone(),agent:agent.as_str().into(),model:model.to_owned(),effort:effort.to_owned(),speed:args.speed.and_then(SpawnSpeed::tier).map(str::to_owned),title:args.title,content,created_at,parent_session_id:None,root_session_id:None,role:None,resolved:None,working_directory:None,account_key,throwaway:args.throwaway.unwrap_or(false)}).await?;
             let dispatch_failed=session.status.queue_held && session.status.queued>0 && !session.status.running;
             Ok(serde_json::json!({"sessionId":args.request_id,"messageId":args.request_id,"accepted":true,"alreadyAccepted":!created,"dispatchFailed":dispatch_failed,"session":session}))
         }.await)
     }
     #[tool(
-        description = "Create a hidden role subagent under THIS chat with a required title, and accept its first work message. Use role implementer for implementation, repairs and mechanical work, or reviewer for independent review. Only implementers take difficulty simple or hard. For a separate planner chat use spawn_peer. BobLM picks each role's model, effort and account from current plan usage and names them in the result, except for a reviewer. No subagent may spawn another subagent. Provider account caps count all open chats, including owner chats. They only stop agents from starting more peers or subagents. Reviewers have a per-provider-account open limit; archive finished reviewers. Archive finished chats to free slots. The result lists the parent's open subagents with idle times. After a runaway pause, inspect progress and decide whether to ping for a fresh round or archive; if unsure, ask the owner with ask before continuing. Supply a fresh requestId UUID; an identical retry returns the stored routing and never re-resolves. The title is part of the retry identity, so a different title with the same requestId conflicts."
+        description = "Create a hidden role subagent under THIS chat with a required title, and accept its first work message. Use role implementer for implementation, repairs and mechanical work, or reviewer for independent review. Only implementers take difficulty simple or hard. For a separate planner chat use spawn_peer. BobLM picks each role's model, effort and account from current plan usage and names them in the result, except for a reviewer. No subagent may spawn another subagent. Provider account caps count all open chats, including owner chats. They only stop agents from starting more peers or subagents. Reviewers have a per-provider-account open limit; archive finished reviewers. Archive finished chats to free slots. The result lists the parent's open subagents with idle times. After a runaway pause, inspect progress and decide whether to ping for a fresh round or archive; if unsure, ask the owner with ask before continuing. Supply a fresh requestId UUID; an identical retry returns the stored routing and never re-resolves. The title is part of the retry identity, so a different title with the same requestId conflicts. Subagents are throwaway by default: archiving one, or archiving or deleting its root chat, deletes it instead, and pinging a deleted subagent fails, so spawn a new one. They stay alive while their root is active, so you can reuse one with ping_peer between rounds. Pass throwaway=false for a subagent whose transcript is worth keeping. Set throwaway to true for any chat whose only purpose is a one-off run, such as test runners, probes, evaluation scenarios and scripted fan-out; BobLM deletes it instead of archiving it."
     )]
     async fn spawn_subagent(
         &self,
@@ -1021,6 +1037,7 @@ impl Peers {
                 difficulty: difficulty.as_str(),
                 project_id: None,
                 working_directory: args.working_directory.as_deref(),
+                throwaway: args.throwaway,
             }).map_err(|e| e.to_string())?;
             spawn_role(
                 &self.app,
@@ -1035,6 +1052,7 @@ impl Peers {
                     project_id: None,
                     working_directory: args.working_directory,
                     visible_root: false,
+                    throwaway: args.throwaway.unwrap_or(true),
                     arguments,
                 },
             )
@@ -1360,9 +1378,12 @@ impl Peers {
             }
             matches.sort();
             matches.dedup();
+            if matches.is_empty() && reader.session_deleted(&prefix)? {
+                return Ok(Err(format!("The chat {prefix:?} was deleted. A throwaway chat, which is what spawn_subagent creates unless you pass throwaway=false, is deleted when it or its root is archived. Spawn a new chat with spawn_subagent or spawn_peer instead of pinging it.")));
+            }
             Ok(match matches.as_slice() {
                 [id] => sessions.into_iter().find(|chat| &chat.id == id)
-                    .ok_or_else(|| format!("The chat {prefix:?} has been deleted. Call list_peers for current IDs.")),
+                    .ok_or_else(|| format!("The chat {prefix:?} was deleted. Spawn a new chat instead of pinging it, and call list_peers for current IDs.")),
                 [] => Err(format!("No session's ID starts with {prefix:?}. Call list_peers to see the sessions that exist.")),
                 _ => Err(format!("More than one session starts with {prefix:?}. Use more of the ID or the full ID.")),
             })
