@@ -1,9 +1,14 @@
-# Archived chat deletion
+# Chat deletion
 
-Delete is available only for archived chats and requires confirmation in the browser. The session
-runner serializes deletion with other commands, stops the agent, and removes BobLM messages,
-events, tool names, schedules, credential requests, and upload records in one transaction.
-Project files and the agent's own transcript remain outside this operation.
+Any chat can be deleted, archived or not, and the browser asks for confirmation first. The
+confirmation says that a chat which is not archived will be stopped. The session runner
+serializes deletion with other commands, stops the agent and its background jobs (the same
+shutdown archiving uses), and removes BobLM messages, events, tool names, schedules, credential
+requests, and upload records in one transaction. Nothing is delivered after the stop: the
+queued messages go with the rows, and the runner exits instead of restarting its agent. A chat
+that is moving to another Claude account, or is mid-handoff to another provider, refuses deletion
+until that finishes. Project files and the agent's own transcript remain outside this operation.
+Deleting a root also deletes all its subagents, archived or not.
 
 A deletion receipt retains the chat ID so delayed creation requests cannot recreate it.
 Agent deletions also retain the deleting session ID, including on cascaded subagents.
@@ -14,15 +19,14 @@ chat can be deleted.
 
 Agents use `delete_chat(sessionIdPrefix, requestId)`. The server resolves full IDs
 and unique prefixes within the caller's project. Missing targets and targets in
-other projects receive the same refusal. The target must be archived, must not
-be the caller, and must have no unanswered owner question. Unanswered means not
-retired, without an answer, and not set aside for discussion, as for idle nudges.
-A root with any unarchived subagent is refused. The same question and self-deletion
+other projects receive the same refusal. The target must not be the caller and must
+have no unanswered owner question. Unanswered means not retired, without an answer, and
+not set aside for discussion, as for idle nudges. The same question and self-deletion
 guards cover every subagent in a cascade.
 
 Agent deletion uses the shared deletion coordinator, receipt writer and upload
 cleanup. It first stops and pauses child runners, then the root's transaction
-rechecks the guards and removes the root and all its archived subagents. The
+rechecks the guards and removes the root and all its subagents. The
 coordinator tells the paused child runners to exit after commit, or releases them
 if deletion is refused. A paused child checks its deletion receipt on the normal
 usage poll, so it exits after commit even if the web process crashes. Repeating
@@ -51,6 +55,7 @@ refused. An identical retry can wait for an in-progress deletion without
 holding the registry lock. HTTP disconnection does not cancel deletion or
 upload cleanup.
 
-Agents should delete only finished chats whose history is no longer needed.
+Agents delete one-off peers and subagents when they are finished instead of only archiving
+them (ADR 0055 caps the archive). Delete only chats whose history is no longer needed.
 Deletion permanently removes BobLM's history, uploads and stored transcripts.
 The provider's own transcript files remain outside this operation.

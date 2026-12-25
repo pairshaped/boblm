@@ -10,6 +10,10 @@ SELECT id FROM sessions WHERE root_session_id = @id OR parent_session_id = @id O
 -- func: saving_credentials
 SELECT COUNT(*) FROM secret_requests WHERE session = @id AND state = 'saving';
 
+-- func: mid_handoff
+SELECT (SELECT COUNT(*) FROM cross_handoff_requests WHERE session = @id AND abandoned = 0)
+     + (SELECT COUNT(*) FROM session_successors WHERE replacement = @id AND completed_at IS NULL);
+
 -- func: queue_uploads
 INSERT OR IGNORE INTO deleted_uploads (path) SELECT path FROM attachments WHERE session = @id;
 

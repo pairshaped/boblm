@@ -90,10 +90,19 @@ fn delete_one(tx: &rusqlite::Transaction<'_>, id: &str, actor: Option<&str>) -> 
     if !sql::was_deleted(tx, sql::WasDeletedParams { id })?.is_empty() {
         return Ok(());
     }
-    if sql::archived(tx, sql::ArchivedParams { id })?.first() != Some(&true) {
+    if sql::archived(tx, sql::ArchivedParams { id })?.is_empty() {
         return Err(Error::ChatDeletion(
-            "Archive the chat before deleting it. Reload the list if it is already gone.".into(),
+            "This chat does not exist. Reload the list if it is already gone.".into(),
         ));
+    }
+    if sql::mid_handoff(tx, sql::MidHandoffParams { id })?
+        .first()
+        .copied()
+        .flatten()
+        .unwrap_or(0)
+        != 0
+    {
+        return Err(Error::ChatDeletion("This chat is handing off to another provider right now. Wait for the handoff to finish, then delete it.".into()));
     }
     if sql::saving_credentials(tx, sql::SavingCredentialsParams { id })?
         .first()
@@ -165,15 +174,7 @@ fn agent_deletion(
     if target.id == caller || subagents.iter().any(|id| id == caller) {
         return Err(Error::ChatDeletion("You cannot delete your own chat, including through its root's cascade. Ask another chat to delete it after your work is finished.".into()));
     }
-    if !target.archived {
-        return Err(Error::ChatDeletion(
-            "This chat is not archived. Call archive_peer before delete_chat.".into(),
-        ));
-    }
     for id in std::iter::once(&target.id).chain(subagents.iter()) {
-        if sql::archived(conn, sql::ArchivedParams { id })?.first() != Some(&true) {
-            return Err(Error::ChatDeletion("This root chat has an unarchived subagent. Finish its work and call archive_peer on it before deleting the root.".into()));
-        }
         if sql::pending_questions(conn, sql::PendingQuestionsParams { id })?
             .first()
             .copied()

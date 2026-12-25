@@ -611,9 +611,11 @@ test("archived chat actions place Delete before fullscreen and deletion removes 
   ]);
   handle.stop();
   dom.window.close();
+  const live = update({ ...base, active: "c1" }, { type: "requestDelete" })[1];
   assert.equal(
-    update({ ...base, active: "c1" }, { type: "requestDelete" })[1].length,
-    0,
+    live[0]?.type,
+    "confirmDelete",
+    "an active chat can be deleted too",
   );
   const [, effects] = update(model, { type: "requestDelete" });
   assert.equal(effects[0]?.type, "confirmDelete");
@@ -632,7 +634,7 @@ test("archived chat actions place Delete before fullscreen and deletion removes 
   assert.equal(deleted.drafts.c1, undefined);
 });
 
-test("fullscreen sits between Archive and the drawer toggle and reflects browser state", async () => {
+test("fullscreen sits between Delete and the drawer toggle and reflects browser state", async () => {
   const [unchanged, effects] = update(base, { type: "toggleFullscreen" });
   assert.equal(unchanged.fullscreen, false);
   assert.deepEqual(effects, [{ type: "toggleFullscreen" }]);
@@ -646,6 +648,12 @@ test("fullscreen sits between Archive and the drawer toggle and reflects browser
   );
   assert.equal(
     button.previousElementSibling?.getAttribute("aria-label"),
+    "Delete chat",
+  );
+  assert.equal(
+    button.previousElementSibling?.previousElementSibling?.getAttribute(
+      "aria-label",
+    ),
     "Archive",
   );
   const [inactive] = update(active, {

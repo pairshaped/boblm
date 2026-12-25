@@ -973,13 +973,6 @@ impl Actor {
                     _ => None,
                 };
                 let prepare_only = matches!(action, Action::PrepareDelete);
-                if !self.session().await?.archived {
-                    return Err(Error::Invalid(if agent.is_some() || prepare_only {
-                        "This chat is not archived. Call archive_peer before delete_chat.".into()
-                    } else {
-                        "Archive the chat before deleting it.".into()
-                    }));
-                }
                 self.finish_stop(true).await?;
                 self.disconnect().await?;
                 let id = self.id.clone();

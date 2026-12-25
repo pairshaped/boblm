@@ -29,6 +29,7 @@ import {
   initial,
   subscriptions,
   shortcutTarget,
+  deleteConfirmation,
   type Model,
   type Msg,
   type Effect,
@@ -351,11 +352,7 @@ const run = async (dispatch: (msg: Msg) => void, effect: Effect) => {
     return;
   }
   if (effect.type === "confirmDelete") {
-    if (
-      window.confirm(
-        `Delete “${effect.name}”? Its BobLM history, schedules, and uploaded files will be permanently removed. Project files and the agent's own transcript will remain.`,
-      )
-    )
+    if (window.confirm(deleteConfirmation(effect)))
       dispatch({ type: "deleteChat", sessionId: effect.sessionId });
     return;
   }

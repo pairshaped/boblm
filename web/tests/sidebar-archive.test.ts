@@ -161,13 +161,15 @@ test("the trash button asks for confirmation for that chat, even when another ch
   dom.window.close();
 });
 
-test("only an archived chat can be deleted from the sidebar", () => {
+test("a chat that is not archived can be deleted too, and the confirmation says it will be stopped", () => {
   const [next, effects] = update(model, {
     type: "requestDeleteChat",
     sessionId: "a1",
   });
   assert.equal(next, model);
-  assert.deepEqual(effects, []);
+  assert.deepEqual(effects, [
+    { type: "confirmDelete", sessionId: "a1", name: "a1", active: true },
+  ]);
 });
 
 test("a project with no active chat is dimmed, open or closed; one with an active chat is not", async () => {

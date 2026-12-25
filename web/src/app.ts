@@ -443,7 +443,13 @@ export type Effect =
   | { type: "persistLastChat"; id: string | null }
   | { type: "persistList"; list: ChatList }
   | { type: "persistDismissed"; dismissed: Readonly<Record<string, true>> }
-  | { type: "confirmDelete"; sessionId: string; name: string }
+  | {
+      type: "confirmDelete";
+      sessionId: string;
+      name: string;
+      /** The chat is not archived, so deleting it stops its agent and background jobs. */
+      active: boolean;
+    }
   | {
       type: "confirmRemoveProject";
       projectId: string;
@@ -2336,24 +2342,11 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
       return model.newChat
         ? [{ ...model, newChat: { ...model.newChat, name: msg.name } }, []]
         : [model, []];
-    case "requestDelete": {
-      const chat = model.sessions.find((s) => s.sessionId === model.active);
-      return chat?.status.archived
-        ? [
-            model,
-            [
-              {
-                type: "confirmDelete",
-                sessionId: chat.sessionId,
-                name: chat.name || "Untitled chat",
-              },
-            ],
-          ]
-        : [model, []];
-    }
+    case "requestDelete":
     case "requestDeleteChat": {
-      const chat = model.sessions.find((s) => s.sessionId === msg.sessionId);
-      return chat?.status.archived
+      const id = msg.type === "requestDelete" ? model.active : msg.sessionId;
+      const chat = model.sessions.find((s) => s.sessionId === id);
+      return chat
         ? [
             model,
             [
@@ -2361,15 +2354,14 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
                 type: "confirmDelete",
                 sessionId: chat.sessionId,
                 name: chat.name || "Untitled chat",
+                active: !chat.status.archived,
               },
             ],
           ]
         : [model, []];
     }
     case "deleteChat":
-      return model.sessions.some(
-        (s) => s.sessionId === msg.sessionId && s.status.archived,
-      )
+      return model.sessions.some((s) => s.sessionId === msg.sessionId)
         ? [
             model,
             [
@@ -3618,6 +3610,14 @@ function expiredNote(from: string | undefined): string {
     : unsent;
 }
 /** A held queue waits for the owner to resume it, so the sidebar must not call it queued. */
+/** The question the owner confirms before a chat is deleted. */
+export function deleteConfirmation(chat: {
+  name: string;
+  active: boolean;
+}): string {
+  return `Delete “${chat.name}”? ${chat.active ? "This chat is not archived, so if it is running it will be stopped. " : ""}Its BobLM history, schedules, and uploaded files will be permanently removed, along with any subagents. Project files and the agent's own transcript will remain.`;
+}
+
 /** The archived-chat count against the server's cap (ADR 0055), shown once any chat is archived. */
 export function archivedCountLine(model: Model): VNode | null {
   const count = model.sessions.filter((s) => s.status.archived).length;
@@ -4818,7 +4818,7 @@ export function view(model: Model): VNode<Model> {
               chatActionIcon(session.status.archived ? "reopen" : "archive"),
             )
           : null,
-        session?.status.archived
+        session
           ? h(
               "button",
               {

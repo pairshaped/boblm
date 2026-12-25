@@ -61,6 +61,20 @@ pub fn saving_credentials(
 }
 
 #[derive(Debug)]
+pub struct MidHandoffParams<'a> {
+    pub id: &'a str,
+}
+
+const MID_HANDOFF_SQL: &str = r"SELECT (SELECT COUNT(*) FROM cross_handoff_requests WHERE session = ?1 AND abandoned = 0)
+     + (SELECT COUNT(*) FROM session_successors WHERE replacement = ?1 AND completed_at IS NULL)";
+
+pub fn mid_handoff(conn: &Connection, params: MidHandoffParams<'_>) -> Result<Vec<Option<i64>>> {
+    let mut stmt = conn.prepare_cached(MID_HANDOFF_SQL)?;
+    let rows = stmt.query_map(params![params.id], |row| row.get(0))?;
+    rows.collect()
+}
+
+#[derive(Debug)]
 pub struct QueueUploadsParams<'a> {
     pub id: &'a str,
 }

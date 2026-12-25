@@ -293,10 +293,6 @@ async fn refused_agent_deletion_restores_the_root_and_releases_the_prepared_chil
 async fn agent_deletion_refuses_other_projects_live_self_questions_and_open_subagents() {
     let (temp, store) = fixture();
     child(&store);
-    for id in ["caller", "foreign", "root"] {
-        store.set_archived(id, true).unwrap();
-    }
-    store.set_archived(CHILD, false).unwrap();
     let app = App::open(store.clone(), Arc::new(NeverSpawn), TOKEN.into())
         .await
         .unwrap();
@@ -307,15 +303,12 @@ async fn agent_deletion_refuses_other_projects_live_self_questions_and_open_suba
             "does-not-exist",
             "No matching chat is available in your project.",
         ),
-        ("target", "Call archive_peer before delete_chat."),
         ("caller", "You cannot delete your own chat"),
-        ("root", "This root chat has an unarchived subagent."),
     ] {
         let reply = call(&router, "caller", prefix, &uuid::Uuid::new_v4().to_string()).await;
         assert_eq!(reply["result"]["isError"], true, "{reply}");
         assert!(text(&reply).contains(expected), "{reply}");
     }
-    store.set_archived("target", true).unwrap();
     store
         .ask("question", "target", "Keep this?", &[], 3)
         .unwrap();
@@ -582,5 +575,147 @@ async fn agent_deletion_retry_uses_the_receipt_after_commit_with_stale_runner_ha
     let reply = call(&router, "caller", "root", &request).await;
     assert_eq!(reply["result"]["isError"], false, "{reply}");
     assert_eq!(call(&router, "caller", "root", &request).await, reply);
+    app.shutdown().await.unwrap();
+}
+
+/// A provider that counts how often it was started and shut down, and stays mid-turn.
+#[derive(Clone, Default)]
+struct Counting {
+    input: Arc<Notify>,
+    spawned: Arc<std::sync::atomic::AtomicUsize>,
+    shutdowns: Arc<std::sync::atomic::AtomicUsize>,
+}
+#[async_trait]
+impl DriverFactory for Counting {
+    async fn spawn(&self, _: &Session) -> io::Result<Box<dyn Driver>> {
+        self.spawned
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(self.clone()))
+    }
+}
+#[async_trait]
+impl Driver for Counting {
+    async fn send(&mut self, _: &str, _: &str, _: Option<Priority>) -> io::Result<()> {
+        self.input.notify_one();
+        Ok(())
+    }
+    async fn next_event(&mut self) -> Option<Event> {
+        std::future::pending().await
+    }
+    async fn configure(&mut self, _: &str, _: Option<&str>, _: Option<&str>) -> io::Result<()> {
+        Ok(())
+    }
+    async fn abort(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    async fn shutdown(&mut self) -> io::Result<()> {
+        self.shutdowns
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+async fn start_turn(router: &axum::Router, counting: &Counting, id: &str) {
+    let (status, reply) = command(
+        router,
+        "sendMessage",
+        json!({"sessionId":id, "messageId":uuid::Uuid::new_v4().to_string(), "content":"Work on it"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    tokio::time::timeout(DELETION_TEST_DEADLINE, counting.input.notified())
+        .await
+        .expect("the fake provider should receive the message");
+}
+fn shutdowns(counting: &Counting) -> usize {
+    counting.shutdowns.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn deleting_an_active_chat_mid_turn_stops_its_provider_and_nothing_comes_back() {
+    let (_temp, store) = fixture();
+    let counting = Counting::default();
+    let app = App::open(store.clone(), Arc::new(counting.clone()), TOKEN.into())
+        .await
+        .unwrap();
+    let router = app.router(None);
+    start_turn(&router, &counting, "target").await;
+    assert!(!store.reader().unwrap().sessions().unwrap()[0].archived);
+    let (status, reply) = command(&router, "deleteSession", json!({"sessionId":"target"})).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    assert_eq!(shutdowns(&counting), 1, "the provider was stopped");
+    let reader = store.reader().unwrap();
+    assert!(reader.session_deleted("target").unwrap());
+    assert!(
+        reader
+            .sessions()
+            .unwrap()
+            .iter()
+            .all(|session| session.id != "target")
+    );
+    let (_, list) = command(&router, "listSessions", json!({})).await;
+    assert!(
+        list["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|session| session["sessionId"] != "target")
+    );
+    // The message is gone with the chat, and a late send finds nothing to deliver to.
+    let (status, _) = command(
+        &router,
+        "sendMessage",
+        json!({"sessionId":"target", "messageId":uuid::Uuid::new_v4().to_string(), "content":"again"}),
+    )
+    .await;
+    assert_ne!(status, StatusCode::OK);
+    assert_eq!(
+        counting.spawned.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "no provider was started again"
+    );
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn an_agent_deletes_an_active_root_and_its_unarchived_subagent() {
+    let (temp, store) = fixture();
+    child(&store);
+    let counting = Counting::default();
+    let app = App::open(store.clone(), Arc::new(counting.clone()), TOKEN.into())
+        .await
+        .unwrap();
+    let router = app.router(Some(temp.path().into()));
+    start_turn(&router, &counting, CHILD).await;
+    let reply = call(&router, "caller", "root", &uuid::Uuid::new_v4().to_string()).await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    let reader = store.reader().unwrap();
+    assert!(reader.session_deleted("root").unwrap());
+    assert!(reader.session_deleted(CHILD).unwrap());
+    assert_eq!(shutdowns(&counting), 1, "the running subagent was stopped");
+    // Other chats in the project are untouched.
+    assert!(!reader.session_deleted("target").unwrap());
+    app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn deleting_an_active_chat_keeps_the_owner_question_and_mid_handoff_refusals() {
+    let (temp, store) = fixture();
+    store
+        .ask("question", "target", "Keep this?", &[], 3)
+        .unwrap();
+    let app = App::open(store.clone(), Arc::new(NeverSpawn), TOKEN.into())
+        .await
+        .unwrap();
+    let router = app.router(Some(temp.path().into()));
+    let refused = call(
+        &router,
+        "caller",
+        "target",
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(text(&refused).contains("unanswered owner question"));
+    assert!(!store.reader().unwrap().session_deleted("target").unwrap());
     app.shutdown().await.unwrap();
 }

@@ -25,15 +25,7 @@ fn agent_deletion_rechecks_questions_and_archive_inside_the_delete_transaction()
             .is_none()
     );
     store.delete_question("q", "target", 3).unwrap();
-    store.set_archived("target", false).unwrap();
-    assert!(
-        store
-            .delete_session_by_agent("target", "request", "caller", "target")
-            .unwrap_err()
-            .to_string()
-            .contains("archive_peer")
-    );
-    store.set_archived("target", true).unwrap();
+    // An unarchived chat deletes the same way once its guards pass.
     store
         .delete_session_by_agent("target", "request", "caller", "target")
         .unwrap();

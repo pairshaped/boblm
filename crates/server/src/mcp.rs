@@ -807,7 +807,7 @@ impl Peers {
         }.await)
     }
     #[tool(
-        description = "Permanently delete an archived chat in your project by full ID or unique prefix. Removes BobLM's chat history, uploads and stored transcripts; the provider's own transcript files remain. Delete only chats whose work is finished and no longer needed. Call archive_peer first. Refuses your own chat, unanswered owner questions and roots with unarchived subagents. Supply a fresh requestId UUID and reuse it only for an identical explicit retry, which returns the same deletion receipt."
+        description = "Permanently delete a chat in your project by full ID or unique prefix, archived or not. A chat that is still running is stopped first, along with its background jobs. Deleting a root chat also deletes its subagents. Removes BobLM's chat history, uploads and stored transcripts; the provider's own transcript files remain. When a one-off peer or subagent has finished and you do not need its transcript, delete it with this tool instead of only archiving it; archive_peer is for chats worth keeping. Refuses your own chat, chats with unanswered owner questions, and chats that are mid-handoff. Supply a fresh requestId UUID and reuse it only for an identical explicit retry, which returns the same deletion receipt."
     )]
     async fn delete_chat(
         &self,

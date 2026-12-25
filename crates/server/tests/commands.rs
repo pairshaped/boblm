@@ -1113,7 +1113,7 @@ async fn chat_names_survive_creation_rename_and_creation_retry() {
 }
 
 #[tokio::test]
-async fn deleting_requires_archive_removes_history_and_cannot_recreate_the_id() {
+async fn deleting_removes_history_and_cannot_recreate_the_id() {
     let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
     let store = Store::open(temp.path().join("delete.sqlite")).unwrap();
     let app = App::open(
@@ -1175,14 +1175,7 @@ async fn deleting_requires_archive_removes_history_and_cannot_recreate_the_id() 
         )
         .unwrap();
     let body = serde_json::json!({"sessionId":"remove-me"});
-    assert_eq!(
-        command(&router, "deleteSession", body.clone()).await.0,
-        StatusCode::BAD_REQUEST
-    );
-    assert_eq!(
-        command(&router, "archiveSession", body.clone()).await.0,
-        StatusCode::OK
-    );
+    // Deleting does not need an archive first, and a retry after the reply is lost succeeds.
     for _ in 0..2 {
         let (code, reply) = command(&router, "deleteSession", body.clone()).await;
         assert_eq!(code, StatusCode::OK, "{reply}");
