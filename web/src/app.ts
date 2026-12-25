@@ -4779,9 +4779,9 @@ export function view(model: Model): VNode<Model> {
               : null,
           );
         }),
+        reviewCountLine(model),
+        archivedCountLine(model),
       ),
-      reviewCountLine(model),
-      archivedCountLine(model),
     ),
     h(
       "section",
