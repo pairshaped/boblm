@@ -53,7 +53,7 @@ make_config() {
   install -d -m 700 "$dir" "$dir/data"
   local token
   token=$(head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n')
-  (umask 077; printf '{\n  "token": "%s",\n  "database": "%s",\n  "port": %s,\n  "webRoot": "%s"\n}\n' \
+  (umask 077; printf '{\n  "token": "%s",\n  "database": "%s",\n  "port": %s,\n  "webRoot": "%s",\n  "apiSpendPoller": false\n}\n' \
     "$token" "$db" "$port" "$repo/web/dist" >"$config")
   chmod 600 "$config"
   if ((copy_db)); then
@@ -73,10 +73,18 @@ build() {
 
 port_busy() { ss -ltn "sport = :$1" 2>/dev/null | grep -q LISTEN; }
 
+# A dev instance never polls the real OpenAI Costs API (ADR 0059), including one whose config
+# predates the setting.
+ensure_no_spend_poller() {
+  grep -q '"apiSpendPoller"' "$config" && return
+  sed -i '0,/^{$/s//{\n  "apiSpendPoller": false,/' "$config"
+}
+
 start() {
   running_pid >/dev/null && die "Dev instance '$name' is already running (pid $(running_pid)). Use restart."
   build
   make_config
+  ensure_no_spend_poller
   port=$(config_port)
   port_busy "$port" && die "Port $port is already in use. Pick another with --port when creating the instance, or stop what is listening."
   # A fresh log per run means a stale "listening" line cannot satisfy readiness.

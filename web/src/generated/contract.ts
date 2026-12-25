@@ -2,13 +2,14 @@
 import { decode } from '../decoder.ts';
 export type JsonValue = null | boolean | number | string | ReadonlyArray<JsonValue> | { readonly [key: string]: JsonValue };
 export type AccountUsage = { readonly "accountId": string; readonly "credits"?: (CreditsReading | null); readonly "fiveHour"?: (AllowanceReading | null); readonly "provider": string; readonly "weekly"?: (AllowanceReading | null); };
-export type AccountUsageInfo = { readonly "credits"?: (CreditsReading | null); readonly "fiveHour"?: (AllowanceReading | null); readonly "kind": string; readonly "label": string; readonly "provider": string; readonly "weekly"?: (AllowanceReading | null); };
+export type AccountUsageInfo = { readonly "credits"?: (CreditsReading | null); readonly "fiveHour"?: (AllowanceReading | null); readonly "kind": string; readonly "label": string; readonly "provider": string; readonly "spend"?: (ApiSpend | null); readonly "weekly"?: (AllowanceReading | null); };
 export type AccountUsageReply = { readonly "accounts": ReadonlyArray<AccountUsageInfo>; };
 export type AddProject = { readonly "name"?: string | null; readonly "path": string; readonly "projectId": string; };
 export type Agent = "claude" | "codex" | "pi";
 export type AgentSessionChangedEvent = { readonly "agent_session_id": string; readonly "previous"?: string | null; };
 export type AllowanceReading = { readonly "observedAt": number; readonly "resetsAt"?: number | null; readonly "usedPercent": number; };
 export type AnswerQuestion = { readonly "answer": string; readonly "questionId": string; readonly "sessionId": string; };
+export type ApiSpend = { readonly "cycleEnd": number; readonly "cycleStart": number; readonly "error"?: string | null; readonly "estimatedUsd": number; readonly "reportedAt"?: number | null; readonly "reportedUsd"?: number | null; readonly "scope"?: string | null; readonly "unpricedCalls": number; };
 export type ArchiveChangedEvent = { readonly "archived": boolean; };
 export type AttachmentInfo = { readonly "contentType": string; readonly "id": string; readonly "name": string; readonly "size": number; };
 export type BackgroundJob = { readonly "agentKey"?: string | null; readonly "command": string; readonly "id": string; };
@@ -164,6 +165,17 @@ export const contractSchema = {
         "provider": {
           "type": "string"
         },
+        "spend": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApiSpend"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Provider-reported spend this billing cycle; only the OpenAI API account has it (ADR 0059)."
+        },
         "weekly": {
           "anyOf": [
             {
@@ -299,6 +311,69 @@ export const contractSchema = {
         "sessionId",
         "questionId",
         "answer"
+      ],
+      "type": "object"
+    },
+    "ApiSpend": {
+      "additionalProperties": false,
+      "description": "One API account's spend this billing cycle: what the provider reported next to BobLM's own\nestimate, so the two can be compared. Either figure may be missing; the error says why.",
+      "properties": {
+        "cycleEnd": {
+          "description": "Unix milliseconds (UTC) the next cycle begins.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "cycleStart": {
+          "description": "Unix milliseconds (UTC) the billing cycle began.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "error": {
+          "description": "A plain-English reason the provider figure is missing or out of date.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "estimatedUsd": {
+          "description": "BobLM's estimate in US dollars for the same cycle, from recorded token counts and\npublished prices. It is a floor.",
+          "format": "double",
+          "type": "number"
+        },
+        "reportedAt": {
+          "description": "Unix milliseconds the provider reported that figure.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "reportedUsd": {
+          "description": "Provider-reported spend in US dollars for this cycle, if it has been fetched.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "scope": {
+          "description": "`key` when the figure covers BobLM's own API key, `organization` when it covers every\nkey of the organization.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unpricedCalls": {
+          "description": "Calls this cycle on a model with no listed price, which the estimate leaves out.",
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "cycleStart",
+        "cycleEnd",
+        "estimatedUsd",
+        "unpricedCalls"
       ],
       "type": "object"
     },

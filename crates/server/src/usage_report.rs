@@ -140,11 +140,7 @@ fn report_at(store: &Store, args: Args, now: DateTime<Utc>) -> Result<Value, Str
             if bucket.account.is_some_and(is_api_account)
                 && let Some(price) = boblm_tuning::api_price(&bucket.provider, &bucket.model)
             {
-                let cost = (input as f64 * price.input
-                    + cached as f64 * price.cached_input
-                    + cache_write as f64 * price.cache_write
-                    + bucket.output_tokens as f64 * price.output)
-                    / 1_000_000.0;
+                let cost = api_cost(price, input, cached, cache_write, bucket.output_tokens);
                 value["estimatedCostUsd"] = json!(round6(cost));
             }
             value
@@ -222,6 +218,53 @@ fn report_at(store: &Store, args: Args, now: DateTime<Utc>) -> Result<Value, Str
             "Codex token counts come from thread/tokenUsage/updated; events recorded before this report existed have no Codex token breakdown."
         ]
     }))
+}
+
+/// Estimated dollars for token counts at an API price, per million tokens.
+fn api_cost(
+    price: &boblm_tuning::ApiPrice,
+    input: i64,
+    cached: i64,
+    cache_write: i64,
+    output: i64,
+) -> f64 {
+    (input as f64 * price.input
+        + cached as f64 * price.cached_input
+        + cache_write as f64 * price.cache_write
+        + output as f64 * price.output)
+        / 1_000_000.0
+}
+
+/// BobLM's estimate for calls billed to one API account in `since..until` (Unix milliseconds),
+/// and how many of those calls have no listed price and so count for nothing.
+pub fn api_account_estimate(
+    reader: &boblm_store::Reader,
+    account: &str,
+    since: i64,
+    until: i64,
+) -> Result<(f64, i64), String> {
+    let totals = reader
+        .api_call_totals(account, since, until)
+        .map_err(|error| {
+            format!("Could not read the token aggregate: {error}. Check the server database.")
+        })?;
+    let mut dollars = 0.0;
+    let mut unpriced = 0;
+    for row in totals {
+        match boblm_tuning::api_price(&row.provider, &row.model) {
+            Some(price) => {
+                dollars += api_cost(
+                    price,
+                    row.input_tokens,
+                    row.cache_read_tokens,
+                    row.cache_write_tokens,
+                    row.output_tokens,
+                );
+            }
+            None => unpriced += row.calls,
+        }
+    }
+    Ok((round6(dollars), unpriced))
 }
 
 /// The account a usage row's cost belongs to: every Claude and Codex account, with the plan

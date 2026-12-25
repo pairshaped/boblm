@@ -22,6 +22,7 @@ const accounts: AccountUsageInfo[] = [
       observedAt: Date.now() - 180_000,
     },
     credits: { balance: 1200, observedAt: Date.now() },
+    spend: null,
   },
   {
     label: "Claude plan A",
@@ -30,6 +31,7 @@ const accounts: AccountUsageInfo[] = [
     fiveHour: null,
     weekly: null,
     credits: null,
+    spend: null,
   },
   {
     label: "OpenAI API",
@@ -38,6 +40,16 @@ const accounts: AccountUsageInfo[] = [
     fiveHour: null,
     weekly: null,
     credits: null,
+    spend: {
+      cycleStart: Date.UTC(2026, 11, 1),
+      cycleEnd: Date.UTC(2027, 0, 1),
+      reportedUsd: 3.9359874,
+      scope: "key",
+      reportedAt: Date.now() - 180_000,
+      estimatedUsd: 3.5,
+      unpricedCalls: 0,
+      error: null,
+    },
   },
 ];
 
@@ -153,6 +165,43 @@ test("the modal shows remaining percentages, reset text, API and no-reading line
     assert.match(text, /No readings yet\./);
     assert.match(text, /Allowance is not reported for API accounts\./);
     assert.ok(!/Loading usage/.test(text));
+    assert.match(text, /Spend since Dec 1 \(UTC\)/);
+    assert.match(text, /Reported\$3\.94/);
+    assert.match(text, /BobLM's API key, as of 3m ago/);
+    assert.match(text, /BobLM estimate\$3\.50/);
+  } finally {
+    handle.stop();
+    dom.window.close();
+  }
+});
+
+test("a spend without a reported figure says so and shows why", async () => {
+  const model: Model = {
+    ...initial("t"),
+    accountUsageOpen: true,
+    accountUsage: [
+      {
+        ...accounts[2]!,
+        spend: {
+          ...accounts[2]!.spend!,
+          reportedUsd: null,
+          scope: null,
+          reportedAt: null,
+          unpricedCalls: 4,
+          error: "OpenAI refused the cost report for this key (HTTP 403).",
+        },
+      },
+    ],
+  };
+  const { dom, handle } = await mounted(model);
+  try {
+    const text = dom.window.document.querySelector(
+      "#account-usage-dialog",
+    )!.textContent!;
+    assert.match(text, /ReportedNot reported yet/);
+    assert.match(text, /BobLM estimate\$3\.50/);
+    assert.match(text, /4 calls on models with no listed price/);
+    assert.match(text, /HTTP 403/);
   } finally {
     handle.stop();
     dom.window.close();

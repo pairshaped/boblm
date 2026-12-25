@@ -3,6 +3,7 @@ import type { Model, Msg } from "./app.ts";
 import type {
   AccountUsageInfo,
   AllowanceReading,
+  ApiSpend,
 } from "./generated/contract.ts";
 import { meter } from "./usage.ts";
 const on = bindEvents<Msg>();
@@ -79,11 +80,75 @@ function allowance(
   );
 }
 
+const dollars = (value: number) =>
+  `$${value.toLocaleString(undefined, {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+
+/** The provider's figure for this billing cycle beside BobLM's own estimate (ADR 0059). */
+export function spend(info: ApiSpend, now: number) {
+  const since = new Date(info.cycleStart).toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  const covers =
+    info.scope === "key"
+      ? "BobLM's API key"
+      : info.scope === "organization"
+        ? "organization total, every key"
+        : "";
+  return h(
+    "div",
+    { class: "account-spend" },
+    h("h4", {}, `Spend since ${since} (UTC)`),
+    h(
+      "div",
+      { class: "account-spend-row", "aria-label": "Reported by the provider" },
+      h("span", {}, "Reported"),
+      h(
+        "span",
+        {},
+        info.reportedUsd == null ? "Not reported yet" : dollars(info.reportedUsd),
+      ),
+    ),
+    covers || info.reportedAt != null
+      ? h(
+          "small",
+          {},
+          [covers, info.reportedAt != null ? age(info.reportedAt, now) : ""]
+            .filter(Boolean)
+            .join(", "),
+        )
+      : null,
+    h(
+      "div",
+      { class: "account-spend-row", "aria-label": "BobLM's estimate" },
+      h("span", {}, "BobLM estimate"),
+      h("span", {}, dollars(info.estimatedUsd)),
+    ),
+    info.unpricedCalls > 0
+      ? h(
+          "small",
+          {},
+          `${info.unpricedCalls.toLocaleString()} calls on models with no listed price are not in the estimate.`,
+        )
+      : null,
+    info.error
+      ? h("small", { class: "error", role: "alert" }, info.error)
+      : null,
+  );
+}
+
 function account(info: AccountUsageInfo, now: number) {
   const credits = info.credits?.balance;
   const body =
     info.kind === "api"
-      ? h("p", {}, "Allowance is not reported for API accounts.")
+      ? [
+          h("p", {}, "Allowance is not reported for API accounts."),
+          info.spend ? spend(info.spend, now) : null,
+        ]
       : !info.weekly && !info.credits
         ? h("p", {}, "No readings yet.")
         : [

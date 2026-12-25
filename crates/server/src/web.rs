@@ -23,6 +23,23 @@ pub async fn openai_api_key() -> Result<String, String> {
     .await
 }
 
+/// Load the OpenAI organization Admin key, which reads cost reports (ADR 0059). It cannot call
+/// models; model calls keep using `openai_api_key`. The value goes only into a request header.
+pub async fn openai_admin_key() -> Result<String, String> {
+    let key: Vec<String> = tuning::OPENAI_ADMIN_SOPS_KEY
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    crate::secrets::read_secret_labeled(
+        tuning::OPENAI_SOPS_FILE,
+        &key,
+        Path::new("/"),
+        "the OpenAI Admin key for cost reports",
+        "OPENAI_ADMIN_SOPS_KEY in crates/tuning",
+    )
+    .await
+}
+
 /// Tags whose contents are never readable text.
 const SKIP_TAGS: &[&str] = &["head", "noscript", "script", "style", "svg", "template"];
 /// Tags that start or end a block of readable text.
@@ -67,7 +84,7 @@ const BLOCK_TAGS: &[&str] = &[
 
 /// Read a response body, stopping before `max` bytes so a huge or endless reply cannot
 /// exhaust memory. The error names the request, never its content.
-async fn read_bounded(
+pub(crate) async fn read_bounded(
     mut response: reqwest::Response,
     max: usize,
     what: &str,

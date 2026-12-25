@@ -143,6 +143,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         .await
         .map_err(|_| "could not sweep abandoned uploads")?;
     app.start_scheduler();
+    if config.api_spend_poller {
+        app.start_spend_poller();
+    }
     eprintln!("boblm listening on http://{}", listener.local_addr()?);
     let signal = async {
         #[cfg(unix)]

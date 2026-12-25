@@ -583,7 +583,7 @@ impl Peers {
     }
 
     #[tool(
-        description = "Read allowance usage for provider accounts. Returns five-hour and weekly readings with their reset and observation times, whether each allowance has expired, how much of each window has elapsed, credit balances, and which account the calling chat runs on. An optional provider filter narrows the rows. Reading never starts an agent."
+        description = "Read allowance usage for provider accounts. Returns five-hour and weekly readings with their reset and observation times, whether each allowance has expired, how much of each window has elapsed, credit balances, and which account the calling chat runs on. apiSpend gives each pay-per-token account's spend for the current billing cycle (the OpenAI API account, cycle anchored on the 1st, UTC): reportedUsd is what the provider reported (scope says whether it covers BobLM's own key or the whole organization, reportedAt when), estimatedUsd is BobLM's own estimate for the same cycle, and error says why the provider figure is missing or stale. An optional provider filter narrows the allowance rows. Reading never starts an agent."
     )]
     async fn account_usage(
         &self,
@@ -641,8 +641,17 @@ impl Peers {
                         "accountId": session.account_id,
                     })
                 });
+                let store = self.app.store.clone();
+                let spend =
+                    tokio::task::spawn_blocking(move || crate::api_spend::view(&store, unix_ms()))
+                        .await
+                        .map_err(|e| format!("Could not read API spend: {e}."))??;
+                let mut api_spend = serde_json::to_value(&spend)
+                    .map_err(|e| format!("Could not encode API spend: {e}."))?;
+                api_spend["account"] = crate::api_spend::ACCOUNT.into();
                 Ok(serde_json::json!({
                     "accounts": accounts,
+                    "apiSpend": [api_spend],
                     "caller": caller_account,
                 }))
             }

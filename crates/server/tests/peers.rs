@@ -269,6 +269,10 @@ async fn account_usage_tool_returns_every_account_and_the_calling_chat() {
         .find(|account| account["provider"] == "codex")
         .unwrap();
     assert_eq!(codex["credits"]["balance"], 40000.0);
+    // API spend reaches agents too, whatever the provider filter (ADR 0059).
+    assert_eq!(report["apiSpend"][0]["account"], "codex-api");
+    assert!(report["apiSpend"][0]["reportedUsd"].is_null());
+    assert!(report["apiSpend"][0]["estimatedUsd"].is_number());
     let filtered = call(
         &router,
         token,
@@ -3337,6 +3341,13 @@ async fn account_usage_command_lists_labeled_enabled_accounts_without_secrets() 
     assert_eq!(codex["credits"]["balance"], 500.0);
     assert_eq!(reply["accounts"][2]["kind"], "api");
     assert!(reply["accounts"][2]["weekly"].is_null());
+    // Only the OpenAI API account reports spend; nothing has been polled in this test.
+    let spend = &reply["accounts"][2]["spend"];
+    assert!(spend["cycleStart"].is_i64());
+    assert!(spend["reportedUsd"].is_null());
+    assert_eq!(spend["estimatedUsd"], 0.0);
+    assert!(reply["accounts"][3]["spend"].is_null());
+    assert!(reply["accounts"][1]["spend"].is_null());
     app.set_claude_accounts_for_tests(
         &[
             boblm_tuning::CLAUDE_ACCOUNT_KEY_PLAN_A,

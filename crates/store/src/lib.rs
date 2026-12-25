@@ -19,6 +19,8 @@ mod migrations;
 mod notifications;
 mod peer_spawns;
 mod projects;
+mod provider_spend;
+pub use provider_spend::{ApiCallTotals, ProviderSpend};
 mod questions;
 mod role_exhaustion;
 

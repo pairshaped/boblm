@@ -1686,6 +1686,25 @@ pre {
   align-items: baseline;
   gap: 8px;
 }
+.account-spend {
+  display: grid;
+  gap: 4px;
+}
+.account-usage-account .account-spend h4 {
+  margin: 0;
+  font-size: 0.9em;
+  color: var(--color-muted);
+}
+.account-spend-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+.account-spend small {
+  color: var(--color-muted);
+  overflow-wrap: anywhere;
+}
 .account-window {
   display: grid;
   gap: 4px;

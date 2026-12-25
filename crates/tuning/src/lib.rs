@@ -719,6 +719,9 @@ pub const NOTIFICATION_PRESENCE_TTL: Duration = Duration::from_secs(45);
 pub const NOTIFICATION_SEND_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a push service may retain a notification for an offline device.
 pub const NOTIFICATION_TTL: Duration = Duration::from_secs(3600);
+/// Object-key path of the OpenAI organization Admin key in OPENAI_SOPS_FILE. It reads cost
+/// reports only (ADR 0059); it cannot call models, which keep using OPENAI_SOPS_KEY.
+pub const OPENAI_ADMIN_SOPS_KEY: &[&str] = &["OPENAI_ADMIN_KEY"];
 /// Day of the month (UTC) the OpenAI API credit resets: the ChatGPT plan renewal date.
 /// The routing step marked exhausted by a quota error stays skipped until then.
 pub const OPENAI_API_CREDIT_RESET_DAY: u32 = 1;
@@ -737,6 +740,29 @@ pub const OPENAI_API_TPM_BUDGET: f64 = 0.5;
 pub const OPENAI_API_TPM_LIMIT: u64 = 2_000_000;
 /// Rolling window for API token accounting and recently active reviewer reservations.
 pub const OPENAI_API_TPM_WINDOW: Duration = Duration::from_secs(60);
+/// Base URL of the OpenAI API, for the organization costs and API key listings (ADR 0059).
+pub const OPENAI_COSTS_BASE_URL: &str = "https://api.openai.com/v1";
+/// Longest part of OpenAI's own error message kept in a stored or shown error.
+pub const OPENAI_COSTS_ERROR_MAX_CHARS: usize = 200;
+/// Fewest trailing characters a listed key's redacted value must show before it can match the
+/// model key, which is how BobLM finds its own key. A key matches only when its redacted prefix
+/// and tail both agree, and spend is scoped to it only when exactly one key matches.
+pub const OPENAI_COSTS_KEY_TAIL_CHARS: usize = 4;
+/// Most pages followed in one costs or key listing. A month has at most 31 daily buckets.
+pub const OPENAI_COSTS_MAX_PAGES: usize = 10;
+/// Largest costs or key listing reply read before the request is abandoned.
+pub const OPENAI_COSTS_MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// How long the server waits before polling the OpenAI costs API again after a success.
+/// Provider cost data lags real use by hours, so a faster poll shows nothing new.
+pub const OPENAI_COSTS_POLL_INTERVAL: Duration = Duration::from_secs(30 * 60);
+/// Longest OpenAI request ID (`x-request-id` header) kept in a stored or shown error.
+pub const OPENAI_COSTS_REQUEST_ID_MAX_CHARS: usize = 64;
+/// How long the server waits before trying the OpenAI costs API again after a failure.
+pub const OPENAI_COSTS_RETRY_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// How often the spend poller checks whether a poll is due.
+pub const OPENAI_COSTS_TICK: Duration = Duration::from_secs(60);
+/// Longest one request to the OpenAI costs or key listing API may take.
+pub const OPENAI_COSTS_TIMEOUT: Duration = Duration::from_secs(20);
 /// Home-relative SOPS file holding the OpenAI API key used by the Codex API account.
 pub const OPENAI_SOPS_FILE: &str = "~/.config/sops/user-secrets.yaml";
 /// Object-key path extracted from OPENAI_SOPS_FILE, never the whole document.

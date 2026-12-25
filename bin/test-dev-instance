@@ -48,6 +48,7 @@ token=$(dev token --name a)
 ((${#token} >= 32)) || fail "token should be long: ${#token}"
 grep -q "$work/home/a/data/boblm.sqlite" "$cfg" || fail "database must live in the dev directory"
 grep -q "$BOBLM_LIVE_DB" "$cfg" && fail "the dev config must never name the live database"
+grep -q '"apiSpendPoller": false' "$cfg" || fail "a dev instance must not poll the real OpenAI Costs API"
 dev status --name a >/dev/null || fail "status should report running"
 
 # A running instance is not started twice, and a second instance cannot take its port.
@@ -66,6 +67,15 @@ kill -0 "$old" 2>/dev/null && fail "the old process should be gone"
 dev stop --name a >/dev/null || fail "stop should succeed"
 dev status --name a >/dev/null 2>&1 && fail "status should report stopped"
 [[ -f $cfg && ! -e $work/home/a/server.pid ]] || fail "stop keeps the config and drops the pid file"
+
+# A config that predates the spend-poller setting gets it turned off on the next start.
+install -d -m 700 "$work/home/old/data"
+(umask 077; printf '{\n  "token": "%s",\n  "database": "%s",\n  "port": %s\n}\n' \
+  "$token" "$work/home/old/data/boblm.sqlite" "$((port + 1))" >"$work/home/old/boblm.json")
+dev start --name old >/dev/null || fail "an older config should start"
+grep -q '"apiSpendPoller": false' "$work/home/old/boblm.json" || fail "an older config must have the spend poller turned off"
+grep -q "\"port\": $((port + 1))" "$work/home/old/boblm.json" || fail "the older config keeps its other settings"
+dev stop --name old >/dev/null || fail "the older instance should stop"
 
 # A recycled pid is never killed.
 echo $$ > "$work/home/a/server.pid"

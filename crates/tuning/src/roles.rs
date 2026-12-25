@@ -679,6 +679,21 @@ pub fn openai_api_reset_at(now: i64) -> i64 {
     credit_reset_at(now, OPENAI_API_CREDIT_RESET_DAY)
 }
 
+/// The billing cycle of the OpenAI API containing `now` (Unix seconds): its first and next reset
+/// instants (UTC), anchored on OPENAI_API_CREDIT_RESET_DAY.
+pub fn openai_api_cycle(now: i64) -> (i64, i64) {
+    let end = credit_reset_at(now, OPENAI_API_CREDIT_RESET_DAY);
+    let (mut year, mut month, _) = civil_from_days(end.div_euclid(86_400));
+    if month == 1 {
+        month = 12;
+        year -= 1;
+    } else {
+        month -= 1;
+    }
+    let day = OPENAI_API_CREDIT_RESET_DAY.min(days_in_month(year, month));
+    (days_from_civil(year, month, day) * 86_400, end)
+}
+
 /// The monthly credit grant day (UTC) of a Claude API account. An unknown key, such as an
 /// older account-less role mark, uses account A's day.
 pub fn claude_api_reset_day(account: &str) -> u32 {
@@ -2554,6 +2569,27 @@ mod tests {
         assert_eq!(
             openai_api_reset_at(year_end),
             days_from_civil(2027, 1, 1) * 86_400
+        );
+    }
+
+    #[test]
+    fn openai_cycle_runs_from_the_last_reset_to_the_next() {
+        let day = |y, m, d| days_from_civil(y, m, d) * 86_400;
+        assert_eq!(
+            openai_api_cycle(day(2026, 12, 25) + 7 * 3_600),
+            (day(2026, 12, 1), day(2027, 1, 1))
+        );
+        assert_eq!(
+            openai_api_cycle(day(2026, 12, 1)),
+            (day(2026, 12, 1), day(2027, 1, 1))
+        );
+        assert_eq!(
+            openai_api_cycle(day(2027, 1, 1) - 1),
+            (day(2026, 12, 1), day(2027, 1, 1))
+        );
+        assert_eq!(
+            openai_api_cycle(day(2027, 1, 20)),
+            (day(2027, 1, 1), day(2027, 2, 1))
         );
     }
 }

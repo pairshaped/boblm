@@ -9,7 +9,7 @@ pub async fn list(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<Accoun
     let _: ListAccountUsage = super::app::body(&bytes)?;
     let store = app.store.clone();
     let enabled = app.claude_accounts();
-    let accounts = tokio::task::spawn_blocking(move || {
+    let mut accounts = tokio::task::spawn_blocking(move || {
         let reader = store.reader()?;
         let data_dir = store.path().parent().unwrap_or(std::path::Path::new("."));
         let sessions = reader.sessions()?;
@@ -31,6 +31,7 @@ pub async fn list(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<Accoun
                 five_hour: usage.as_ref().and_then(|usage| usage.five_hour.clone()),
                 weekly: usage.as_ref().and_then(|usage| usage.weekly.clone()),
                 credits: usage.and_then(|usage| usage.credits),
+                spend: None,
             }
         };
         let api = |label: &str, provider: &str| entry(label, "api", provider, None);
@@ -76,5 +77,19 @@ pub async fn list(State(app): State<Arc<App>>, bytes: Bytes) -> ApiResult<Accoun
     })
     .await
     .map_err(ApiError::internal)??;
+    let store = app.store.clone();
+    let spend = tokio::task::spawn_blocking(move || {
+        crate::api_spend::view(&store, crate::schedule::now_ms())
+    })
+    .await
+    .map_err(ApiError::internal)?
+    .map_err(|error| ApiError::internal_while("read the OpenAI API spend", error))?;
+    // Only the OpenAI API account reports spend so far (ADR 0059).
+    for info in accounts
+        .iter_mut()
+        .filter(|info| info.label == "OpenAI API")
+    {
+        info.spend = Some(spend.clone());
+    }
     Ok(Json(AccountUsageReply { accounts }))
 }

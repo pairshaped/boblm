@@ -23,6 +23,18 @@ pub struct Config {
     /// Absolute directory for Codex kill-signal traces (ADR 0050). Absent means off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_kill_trace_dir: Option<PathBuf>,
+    /// Whether this server polls the OpenAI Costs API (ADR 0059). `bin/dev-instance` turns it
+    /// off so a throwaway instance never calls the real provider.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub api_spend_poller: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 fn user_directory(variable: &str, fallback: &str) -> Result<PathBuf, Error> {
@@ -107,6 +119,7 @@ pub fn init(path: &Path) -> Result<Config, Error> {
         web_root: None,
         notifications: None,
         codex_kill_trace_dir: None,
+        api_spend_poller: true,
     };
     let parent = path
         .parent()

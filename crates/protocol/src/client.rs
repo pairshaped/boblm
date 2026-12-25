@@ -1525,6 +1525,33 @@ pub struct AccountUsageInfo {
     pub five_hour: Option<crate::usage::AllowanceReading>,
     pub weekly: Option<crate::usage::AllowanceReading>,
     pub credits: Option<crate::usage::CreditsReading>,
+    /// Provider-reported spend this billing cycle; only the OpenAI API account has it (ADR 0059).
+    pub spend: Option<ApiSpend>,
+}
+
+/// One API account's spend this billing cycle: what the provider reported next to BobLM's own
+/// estimate, so the two can be compared. Either figure may be missing; the error says why.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ApiSpend {
+    /// Unix milliseconds (UTC) the billing cycle began.
+    pub cycle_start: i64,
+    /// Unix milliseconds (UTC) the next cycle begins.
+    pub cycle_end: i64,
+    /// Provider-reported spend in US dollars for this cycle, if it has been fetched.
+    pub reported_usd: Option<f64>,
+    /// `key` when the figure covers BobLM's own API key, `organization` when it covers every
+    /// key of the organization.
+    pub scope: Option<String>,
+    /// Unix milliseconds the provider reported that figure.
+    pub reported_at: Option<i64>,
+    /// BobLM's estimate in US dollars for the same cycle, from recorded token counts and
+    /// published prices. It is a floor.
+    pub estimated_usd: f64,
+    /// Calls this cycle on a model with no listed price, which the estimate leaves out.
+    pub unpriced_calls: i64,
+    /// A plain-English reason the provider figure is missing or out of date.
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

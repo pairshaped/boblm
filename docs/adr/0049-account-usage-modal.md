@@ -26,7 +26,8 @@ creation and role routing use.
 - Codex plan: the account ID of a Codex chat with the plan key (`codex-plan`) or no key.
 - Claude plan A and B: the provider's own account ID for that plan key, else the ID the
   last chat on that key launched with (ADR 0047).
-- OpenAI API and Claude API A and B: pay-per-token accounts with no allowance windows.
+- OpenAI API and Claude API A and B: pay-per-token accounts with no allowance windows. The
+  OpenAI API card also shows this billing cycle's reported spend beside BobLM's estimate (ADR 0059).
 
 ## Display
 

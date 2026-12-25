@@ -14,6 +14,8 @@ pub mod web;
 
 pub mod usage_report;
 
+pub mod api_spend;
+
 pub mod role_spawn;
 
 pub mod agent_images;
