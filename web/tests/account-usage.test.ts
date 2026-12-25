@@ -163,7 +163,7 @@ test("the modal shows remaining percentages, reset text, API and no-reading line
     assert.ok(!/\.,/.test(text));
     assert.match(text, /Credits1,200/);
     assert.match(text, /No readings yet\./);
-    assert.match(text, /Allowance is not reported for API accounts\./);
+    assert.ok(!/Allowance is not reported/.test(text));
     assert.ok(!/Loading usage/.test(text));
     assert.match(text, /Spend since Dec 1 \(UTC\)/);
     assert.match(text, /Reported\$3\.94/);

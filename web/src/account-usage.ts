@@ -110,7 +110,9 @@ export function spend(info: ApiSpend, now: number) {
       h(
         "span",
         {},
-        info.reportedUsd == null ? "Not reported yet" : dollars(info.reportedUsd),
+        info.reportedUsd == null
+          ? "Not reported yet"
+          : dollars(info.reportedUsd),
       ),
     ),
     covers || info.reportedAt != null
@@ -145,10 +147,9 @@ function account(info: AccountUsageInfo, now: number) {
   const credits = info.credits?.balance;
   const body =
     info.kind === "api"
-      ? [
-          h("p", {}, "Allowance is not reported for API accounts."),
-          info.spend ? spend(info.spend, now) : null,
-        ]
+      ? info.spend
+        ? spend(info.spend, now)
+        : null
       : !info.weekly && !info.credits
         ? h("p", {}, "No readings yet.")
         : [
