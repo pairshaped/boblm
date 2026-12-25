@@ -64,6 +64,8 @@ pub enum Claim {
     Unknown,
     /// Not claimable: someone else is saving it, or it already ended in this state.
     Closed(String),
+    /// The chat is being deleted, so nothing may be saved for it now.
+    Deleting,
 }
 
 fn resolved(
@@ -162,6 +164,9 @@ impl Store {
             return Ok(Claim::Unknown);
         };
         let request = SecretRequest::try_from(row)?;
+        if crate::deletions::reserved(&tx, &request.session, now)? {
+            return Ok(Claim::Deleting);
+        }
         if sql::claim(&tx, sql::ClaimParams { id, now })? == 1 {
             tx.commit()?;
             return Ok(Claim::Claimed(SecretRequest {

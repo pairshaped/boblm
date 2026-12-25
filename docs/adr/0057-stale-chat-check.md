@@ -73,3 +73,12 @@ event. Agents cannot keep a chat or clear a flag: there is no MCP tool for it.
 
 Each change to a chat's flag or Keep is a `review_changed` event on the session-list stream,
 so every browser updates without reloading the list.
+
+## Deleting safely
+
+The server reserves the subagent (ADR 0030), then asks its runner for a conditional prepare. The
+runner refuses, stopping nothing, unless it has no queued, dispatching or uncertain message, no
+running turn, tool or job, and the store still reports the chat stale at the cutoff. A refusal
+leaves the chat untouched. Once prepared, the deleting transaction tests staleness a last time as
+a backstop. Every refusal or error cancels the prepared deletion for the chat, which restores the
+runner's hold state.

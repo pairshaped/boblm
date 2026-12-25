@@ -595,6 +595,9 @@ impl App {
                 if let Err(error) = app.sweep_subagent_lifetime(now_ms()).await {
                     eprintln!("server: subagent lifetime: {error}");
                 }
+                if let Err(error) = app.delete_orphaned_throwaways(now_ms()).await {
+                    eprintln!("server: throwaway cleanup: {error}");
+                }
                 if let Err(error) = app.run_stale_chat_check(now_ms()).await {
                     eprintln!(
                         "The stale-chat check could not finish: {error}. It will run again at the next interval."

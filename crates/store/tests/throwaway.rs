@@ -187,3 +187,56 @@ fn the_store_never_archives_a_throwaway_subagent() {
     // Reopening is unaffected.
     store.set_archived("root", false).unwrap();
 }
+
+#[test]
+fn a_throwaway_handoff_source_subagent_can_still_be_archived_and_is_not_deleted_with_the_root() {
+    let (_temp, store) = store();
+    let project = project(&store);
+    create(&store, &project, "root", false);
+    subagent(&store, &project, "root", "source", true);
+    store.transition("source", "queued", "started").unwrap();
+    store
+        .record_event(
+            "source",
+            "agent_event",
+            serde_json::json!({"type":"result","subtype":"success"}),
+            4,
+        )
+        .unwrap();
+    assert!(
+        store
+            .request_cross_handoff(
+                "source",
+                &HandoffDestination {
+                    source_reset: 50,
+                    agent: "codex".into(),
+                    model: boblm_tuning::MODEL_GPT_6_2_SOL.into(),
+                    effort: Some("high".into()),
+                    account_key: boblm_tuning::CODEX_ACCOUNT_KEY_PLAN.into(),
+                },
+                5,
+            )
+            .unwrap()
+    );
+    store
+        .finish_cross_handoff("source", "Summary", None, 6)
+        .unwrap();
+    let reader = store.reader().unwrap();
+    assert!(reader.is_handoff_source("source").unwrap());
+    // Archiving it, directly or through its root, keeps the handoff lifecycle.
+    store.set_archived("source", true).unwrap();
+    store.set_archived("root", true).unwrap();
+    assert!(
+        !reader
+            .throwaway_subagents("root")
+            .unwrap()
+            .contains(&"source".to_owned()),
+        "a handoff source is left for the handoff's own deletion"
+    );
+    assert!(
+        !reader
+            .orphaned_throwaways()
+            .unwrap()
+            .contains(&"source".to_owned())
+    );
+}

@@ -236,6 +236,47 @@ impl Store {
         Ok(count)
     }
 
+    /// Record that a report could not be delivered: mark it failed and append the failure event
+    /// to the subagent, in one transaction that does nothing unless the subagent still exists.
+    /// False when it was deleted, so no row or event is left against a deleted chat.
+    pub fn fail_subagent_report(
+        &self,
+        child_session: &str,
+        result_seq: i64,
+        failed_at: i64,
+        error: &str,
+        event: serde_json::Value,
+    ) -> Result<bool> {
+        let mut conn = self.writer.lock().map_err(|_| crate::Error::Poisoned)?;
+        let tx = conn.transaction()?;
+        if crate::deletions::sql::archived(
+            &tx,
+            crate::deletions::sql::ArchivedParams { id: child_session },
+        )?
+        .is_empty()
+        {
+            return Ok(false);
+        }
+        sql::mark_failed(
+            &tx,
+            sql::MarkFailedParams {
+                child_session,
+                result_seq,
+                failed_at: Some(failed_at),
+                error: Some(error),
+            },
+        )?;
+        crate::events::append(
+            &tx,
+            child_session,
+            "subagent_report_failed",
+            event,
+            failed_at,
+        )?;
+        tx.commit()?;
+        Ok(true)
+    }
+
     pub fn mark_subagent_report_failed(
         &self,
         child_session: &str,

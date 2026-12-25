@@ -36,6 +36,41 @@ impl App {
         Ok((archived, pruned))
     }
 
+    /// Delete throwaway subagents left under an archived root. Archiving a root deletes them
+    /// after the archive commits (ADR 0056), so a crash or a refused deletion in between leaves
+    /// some behind; this finishes the job on every tick, and a deletion that is refused is tried
+    /// again later. Returns how many were deleted.
+    pub(crate) async fn delete_orphaned_throwaways(
+        self: &Arc<Self>,
+        now: i64,
+    ) -> Result<usize, ApiError> {
+        let store = self.store.clone();
+        let orphans = tokio::task::spawn_blocking(move || store.reader()?.orphaned_throwaways())
+            .await
+            .map_err(ApiError::internal)??;
+        let mut deleted = 0;
+        for id in orphans {
+            match crate::app::delete_chat(self, id.clone()).await {
+                Ok(()) => deleted += 1,
+                Err(error) => {
+                    // The same refusal repeats on every tick until it clears, so say it once
+                    // per prune interval.
+                    static LAST_LOGGED: std::sync::atomic::AtomicI64 =
+                        std::sync::atomic::AtomicI64::new(0);
+                    let last = LAST_LOGGED.load(Ordering::Relaxed);
+                    if now.saturating_sub(last) >= millis(boblm_tuning::SUBAGENT_PRUNE_INTERVAL) {
+                        LAST_LOGGED.store(now, Ordering::Relaxed);
+                        eprintln!(
+                            "Could not delete throwaway subagent {} left under an archived chat: {error}. It will be tried again.",
+                            boblm_protocol::client::shown(&id)
+                        );
+                    }
+                }
+            }
+        }
+        Ok(deleted)
+    }
+
     async fn archive_idle_subagents(&self, now: i64) -> Result<usize, ApiError> {
         let cutoff = now.saturating_sub(millis(boblm_tuning::SUBAGENT_IDLE_ARCHIVE_AGE));
         let store = self.store.clone();
@@ -416,6 +451,46 @@ mod tests {
         let (_, pruned) = h.app.sweep_subagent_lifetime(later).await.unwrap();
         assert_eq!(pruned, 0);
         assert!(!h.store.reader().unwrap().session_deleted(&h.child).unwrap());
+        assert!(!h.store.reader().unwrap().session_deleted("root").unwrap());
+        h.app.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn orphaned_throwaway_subagents_under_an_archived_root_are_deleted_and_refusals_retry() {
+        let h = Harness::with(true).await;
+        let now = crate::schedule::now_ms();
+        assert_eq!(h.app.delete_orphaned_throwaways(now).await.unwrap(), 0);
+        assert!(!h.store.reader().unwrap().session_deleted(&h.child).unwrap());
+
+        // The root archive committed but the child delete never ran (a crash, or a refusal).
+        let keys = ["TOKEN".to_owned()];
+        let request = "20000000-0000-4000-8000-000000000001";
+        h.store
+            .create_secret_request(
+                boblm_store::NewSecretRequest {
+                    id: request,
+                    session: &h.child,
+                    file: "/tmp/credential",
+                    key: &keys,
+                    expires_at: i64::MAX / 4,
+                    created_at: 1,
+                },
+                4,
+            )
+            .unwrap();
+        h.store.claim_secret_request(request, 2).unwrap();
+        h.store.set_archived("root", true).unwrap();
+        assert!(!h.store.reader().unwrap().session_deleted(&h.child).unwrap());
+
+        assert_eq!(h.app.delete_orphaned_throwaways(now).await.unwrap(), 0);
+        assert!(
+            !h.store.reader().unwrap().session_deleted(&h.child).unwrap(),
+            "a credential being saved keeps the child"
+        );
+
+        h.store.finish_secret_request(request, "saved", 3).unwrap();
+        assert_eq!(h.app.delete_orphaned_throwaways(now).await.unwrap(), 1);
+        assert!(h.store.reader().unwrap().session_deleted(&h.child).unwrap());
         assert!(!h.store.reader().unwrap().session_deleted("root").unwrap());
         h.app.shutdown().await.unwrap();
     }

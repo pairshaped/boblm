@@ -379,54 +379,35 @@ impl App {
     }
 
     async fn fail_report(&self, report: &SubagentReport, error: &str) {
-        // A deleted subagent has nobody to report to and no record to attach a failure to;
-        // its pending reports are removed with it (ADR 0030), so a failure here is a race.
-        let (check, gone) = (self.store.clone(), report.child_session.clone());
-        let deleted = tokio::task::spawn_blocking(move || check.reader()?.session_deleted(&gone))
-            .await
-            .unwrap_or_else(|error| Err(boblm_store::Error::Io(std::io::Error::other(error))))
-            .unwrap_or(false);
-        if deleted {
-            return;
-        }
         let store = self.store.clone();
         let child = report.child_session.clone();
         let seq = report.result_seq;
-        let parent = report.parent_session.clone();
-        let message = error.to_owned();
         let now = crate::schedule::now_ms();
-        let id = report_message_id(&report.child_session, report.result_seq);
-        let record = store.clone();
-        let record_child = child.clone();
-        let record_message = message.clone();
-        if let Err(mark) = tokio::task::spawn_blocking(move || {
-            store.mark_subagent_report_failed(&child, seq, now, &message)
+        let event = serde_json::json!({
+            "report_id": report_message_id(&report.child_session, report.result_seq),
+            "parent_session_id": report.parent_session,
+            "result_seq": seq,
+            "message": error,
+        });
+        let message = error.to_owned();
+        // One transaction marks the report failed and records the event, and only if the
+        // subagent still exists. A deleted subagent has nobody to report to, and its pending
+        // reports were removed with it (ADR 0030), so nothing is written for it.
+        match tokio::task::spawn_blocking(move || {
+            store.fail_subagent_report(&child, seq, now, &message, event)
         })
         .await
         .unwrap_or_else(|error| Err(boblm_store::Error::Io(std::io::Error::other(error))))
         {
-            eprintln!(
-                "The subagent report failure could not be recorded: {mark}. Parent: {parent}."
-            );
-            return;
-        }
-        if let Err(record_error) = tokio::task::spawn_blocking(move || {
-            record.record_event(
-                &record_child,
-                "subagent_report_failed",
-                serde_json::json!({
-                    "report_id": id,
-                    "parent_session_id": parent,
-                    "result_seq": seq,
-                    "message": record_message,
-                }),
-                now,
-            )
-        })
-        .await
-        .unwrap_or_else(|error| Err(boblm_store::Error::Io(std::io::Error::other(error))))
-        {
-            eprintln!("The subagent report failure event could not be stored: {record_error}.");
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(record_error) => {
+                eprintln!(
+                    "The subagent report failure could not be recorded: {record_error}. Parent: {}.",
+                    report.parent_session
+                );
+                return;
+            }
         }
         eprintln!(
             "A subagent report could not be delivered to its parent: {error}. It will not be retried automatically."

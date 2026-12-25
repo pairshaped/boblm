@@ -348,6 +348,11 @@ impl Reader {
         )
     }
     /// A root's throwaway subagents, oldest first.
+    /// Throwaway subagents whose root is archived: an archive that was interrupted before it
+    /// deleted them, or whose deletion was refused, leaves these behind (ADR 0056).
+    pub fn orphaned_throwaways(&self) -> Result<Vec<String>> {
+        Ok(sql::orphaned_throwaways(&self.conn)?)
+    }
     pub fn throwaway_subagents(&self, root: &str) -> Result<Vec<String>> {
         Ok(sql::throwaway_subagents(
             &self.conn,
@@ -362,11 +367,18 @@ impl Store {
     pub fn set_archived(&self, id: &str, archived: bool) -> Result<()> {
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
         let tx = conn.transaction()?;
+        // A throwaway is deleted rather than archived, unless a handoff took it over: a handoff
+        // source keeps the normal handoff lifecycle (ADR 0056).
         let throwaway = |tx: &rusqlite::Transaction<'_>, id: &str| -> Result<bool> {
-            Ok(sql::is_throwaway(tx, sql::IsThrowawayParams { id })?
+            let flagged = sql::is_throwaway(tx, sql::IsThrowawayParams { id })?
                 .first()
                 .copied()
-                .unwrap_or(false))
+                .unwrap_or(false);
+            let source = count(sql::is_handoff_source(
+                tx,
+                sql::IsHandoffSourceParams { id },
+            )?) > 0;
+            Ok(flagged && !source)
         };
         let subagents = if archived {
             let link = sql::link(&tx, sql::LinkParams { id })?.pop();

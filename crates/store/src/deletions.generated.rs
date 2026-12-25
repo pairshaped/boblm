@@ -204,8 +204,9 @@ pub struct ReceiptParams<'a> {
     pub deleted_by_session_id: Option<&'a str>,
 }
 
-const RECEIPT_SQL: &str = r"INSERT INTO deleted_sessions (id, deleted_by_session_id, throwaway)
-VALUES (?1, ?2, (SELECT throwaway FROM sessions WHERE id = ?1))";
+const RECEIPT_SQL: &str = r"INSERT INTO deleted_sessions (id, deleted_by_session_id, throwaway, project_id)
+VALUES (?1, ?2, (SELECT throwaway FROM sessions WHERE id = ?1),
+        (SELECT project_id FROM sessions WHERE id = ?1))";
 
 pub fn receipt(conn: impl MutationConnection, params: ReceiptParams<'_>) -> Result<usize> {
     let conn = conn.as_connection();
@@ -383,5 +384,67 @@ pub fn deletion_actor(
 ) -> Result<Vec<Option<String>>> {
     let mut stmt = conn.prepare_cached(DELETION_ACTOR_SQL)?;
     let rows = stmt.query_map(params![params.id], |row| row.get(0))?;
+    rows.collect()
+}
+
+#[derive(Debug)]
+pub struct ReserveSetParams<'a> {
+    pub now: Option<i64>,
+    pub id: &'a str,
+}
+
+const RESERVE_SET_SQL: &str = r"UPDATE sessions SET deletion_reserved_at = ?1
+WHERE id = ?2 OR root_session_id = ?2 OR parent_session_id = ?2";
+
+pub fn reserve_set(conn: impl MutationConnection, params: ReserveSetParams<'_>) -> Result<usize> {
+    let conn = conn.as_connection();
+    conn.execute(RESERVE_SET_SQL, params![params.now, params.id])
+}
+
+#[derive(Debug)]
+pub struct ReleaseSetParams<'a> {
+    pub id: &'a str,
+}
+
+const RELEASE_SET_SQL: &str = r"UPDATE sessions SET deletion_reserved_at = NULL
+WHERE id = ?1 OR root_session_id = ?1 OR parent_session_id = ?1";
+
+pub fn release_set(conn: impl MutationConnection, params: ReleaseSetParams<'_>) -> Result<usize> {
+    let conn = conn.as_connection();
+    conn.execute(RELEASE_SET_SQL, params![params.id])
+}
+
+#[derive(Debug)]
+pub struct ReservedParams<'a> {
+    pub id: &'a str,
+    pub after: i64,
+}
+
+const RESERVED_SQL: &str =
+    r"SELECT COUNT(*) FROM sessions WHERE id = ?1 AND deletion_reserved_at > CAST(?2 AS INTEGER)";
+
+pub fn reserved(conn: &Connection, params: ReservedParams<'_>) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(RESERVED_SQL)?;
+    let rows = stmt.query_map(params![params.id, params.after], |row| row.get(0))?;
+    rows.collect()
+}
+
+#[derive(Debug)]
+pub struct DeletedThrowawaysInProjectParams<'a> {
+    pub prefix: &'a str,
+    pub caller: &'a str,
+}
+
+const DELETED_THROWAWAYS_IN_PROJECT_SQL: &str = r"SELECT d.id FROM deleted_sessions d
+WHERE d.throwaway = 1 AND substr(d.id, 1, length(?1)) = ?1
+ AND d.project_id = (SELECT project_id FROM sessions WHERE id = ?2)
+ORDER BY d.id";
+
+pub fn deleted_throwaways_in_project(
+    conn: &Connection,
+    params: DeletedThrowawaysInProjectParams<'_>,
+) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(DELETED_THROWAWAYS_IN_PROJECT_SQL)?;
+    let rows = stmt.query_map(params![params.prefix, params.caller], |row| row.get(0))?;
     rows.collect()
 }

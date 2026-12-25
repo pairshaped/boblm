@@ -162,6 +162,10 @@ impl Store {
     ) -> Result<bool> {
         let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
         let tx = conn.transaction()?;
+        // A chat being deleted starts no handoff; the next usage poll asks again if it survives.
+        if crate::deletions::reserved(&tx, session, now)? {
+            return Ok(false);
+        }
         let instruction = uuid::Uuid::new_v4().to_string();
         let inserted = sql::request(
             &tx,

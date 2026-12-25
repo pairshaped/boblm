@@ -3980,6 +3980,28 @@ async fn subagents_default_to_throwaway_and_archiving_one_or_its_root_deletes_it
     );
     assert_eq!(archived["deleted"], true);
     assert!(reader.session_deleted(by_default).unwrap());
+    // A retry after the deletion answers as the first request did. A prefix that also matches
+    // live chats stays an error, because it may name one of them.
+    let retried = tool_value(
+        &call(
+            &router,
+            token,
+            "caller",
+            "archive_peer",
+            serde_json::json!({"sessionIdPrefix":by_default}),
+        )
+        .await,
+    );
+    assert_eq!(retried["deleted"], true, "{retried}");
+    let ambiguous = call(
+        &router,
+        token,
+        "caller",
+        "archive_peer",
+        serde_json::json!({"sessionIdPrefix":"00000000-0000-4000-8000-0000000002"}),
+    )
+    .await;
+    assert_eq!(ambiguous["result"]["isError"], true, "{ambiguous}");
     let ping = call(
         &router,
         token,

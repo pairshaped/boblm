@@ -786,17 +786,25 @@ impl Peers {
         context: RequestContext<RoleServer>,
     ) -> CallToolResult {
         result(async {
-            let id=args.session_id_prefix.unwrap_or(caller(&context)?);
-            // A retry after a throwaway was deleted gets the same answer as the first request.
-            let probe = id.trim().to_owned();
-            let gone = self.app.blocking("check whether the chat was deleted", move |store| {
-                let reader = store.reader()?;
-                Ok(reader.session_deleted(&probe)? && reader.deleted_throwaway(&probe)?)
-            }).await?;
-            if gone {
-                return Ok(serde_json::json!({"sessionId":id.trim(),"archived":false,"deleted":true,"historyRetained":false,"note":"This chat was a throwaway, so it was deleted instead of archived."}));
-            }
-            let session=self.resolve(&id).await?;
+            let caller = caller(&context)?;
+            let id=args.session_id_prefix.unwrap_or_else(|| caller.clone());
+            let session = match self.resolve(&id).await {
+                Ok(session) => session,
+                // An ambiguous prefix stays an error: it may name a chat that still exists.
+                Err(error) if error.starts_with("More than one") => return Err(error),
+                Err(error) => {
+                    // A retry after a throwaway was deleted gets the same answer as the first
+                    // request, found by unique prefix within the caller's project.
+                    let (prefix, asker) = (id.trim().to_owned(), caller.clone());
+                    let gone = self.app.blocking("check whether the chat was deleted", move |store| {
+                        store.reader()?.deleted_throwaway_in_project(&prefix, &asker)
+                    }).await?;
+                    return match gone {
+                        Some(deleted) => Ok(serde_json::json!({"sessionId":deleted,"archived":false,"deleted":true,"historyRetained":false,"note":"This chat was a throwaway, so it was deleted instead of archived."})),
+                        None => Err(error),
+                    };
+                }
+            };
             match self.app.archive_cascade(&session.id, true).await.map_err(|e|e.to_string())? {
                 crate::app::ArchiveOutcome::Archived => Ok(serde_json::json!({"sessionId":session.id,"archived":true,"historyRetained":true})),
                 crate::app::ArchiveOutcome::Deleted(_) => Ok(serde_json::json!({"sessionId":session.id,"archived":false,"deleted":true,"historyRetained":false,"note":"This chat was a throwaway, so it was deleted instead of archived."})),

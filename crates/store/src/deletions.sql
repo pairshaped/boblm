@@ -45,8 +45,9 @@ DELETE FROM subagent_reports WHERE child_session = @id;
 DELETE FROM session_list_events WHERE session = @id;
 
 -- func: receipt
-INSERT INTO deleted_sessions (id, deleted_by_session_id, throwaway)
-VALUES (@id, @deleted_by_session_id, (SELECT throwaway FROM sessions WHERE id = @id));
+INSERT INTO deleted_sessions (id, deleted_by_session_id, throwaway, project_id)
+VALUES (@id, @deleted_by_session_id, (SELECT throwaway FROM sessions WHERE id = @id),
+        (SELECT project_id FROM sessions WHERE id = @id));
 
 -- func: deleted_throwaway
 SELECT throwaway FROM deleted_sessions WHERE id = @id;
@@ -77,3 +78,20 @@ SELECT COUNT(*) FROM questions WHERE session = @id AND retired = 0 AND answer IS
 
 -- func: deletion_actor
 SELECT deleted_by_session_id FROM deleted_sessions WHERE id = @id;
+
+-- func: reserve_set
+UPDATE sessions SET deletion_reserved_at = @now
+WHERE id = @id OR root_session_id = @id OR parent_session_id = @id;
+
+-- func: release_set
+UPDATE sessions SET deletion_reserved_at = NULL
+WHERE id = @id OR root_session_id = @id OR parent_session_id = @id;
+
+-- func: reserved
+SELECT COUNT(*) FROM sessions WHERE id = @id AND deletion_reserved_at > CAST(@after AS INTEGER);
+
+-- func: deleted_throwaways_in_project
+SELECT d.id FROM deleted_sessions d
+WHERE d.throwaway = 1 AND substr(d.id, 1, length(@prefix)) = @prefix
+ AND d.project_id = (SELECT project_id FROM sessions WHERE id = @caller)
+ORDER BY d.id;

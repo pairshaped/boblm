@@ -238,6 +238,26 @@ async fn slow_chat_deletion_keeps_other_chats_responsive_and_blocks_its_cascade(
     .expect("a create retry for the child should return promptly");
     assert_eq!(status, StatusCode::CONFLICT, "{reply}");
     assert_eq!(reply["code"], "chat_deleting");
+    // The checks the deletion made stay true while it runs: no handoff can start on any chat in
+    // the set, so the cascade cannot be refused halfway.
+    for id in ["root", CHILD] {
+        assert!(
+            !store
+                .request_cross_handoff(
+                    id,
+                    &boblm_store::HandoffDestination {
+                        source_reset: 50,
+                        agent: "codex".into(),
+                        model: boblm_tuning::MODEL_GPT_6_2_SOL.into(),
+                        effort: Some("high".into()),
+                        account_key: boblm_tuning::CODEX_ACCOUNT_KEY_PLAN.into(),
+                    },
+                    boblm_server::schedule::now_ms(),
+                )
+                .unwrap(),
+            "{id} starts no handoff while it is being deleted"
+        );
+    }
     assert!(!deletion.is_finished());
     shutdown.finish.notify_one();
     let (status, reply) = tokio::time::timeout(deadline, deletion)

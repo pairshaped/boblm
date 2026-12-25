@@ -168,6 +168,7 @@ pub struct ThrowawaySubagentsParams<'a> {
 
 const THROWAWAY_SUBAGENTS_SQL: &str = r"SELECT id FROM sessions
 WHERE throwaway = 1 AND (root_session_id = ?1 OR parent_session_id = ?1)
+ AND NOT EXISTS (SELECT 1 FROM session_successors h WHERE h.source = sessions.id)
 ORDER BY created_at, id";
 
 pub fn throwaway_subagents(
@@ -176,6 +177,18 @@ pub fn throwaway_subagents(
 ) -> Result<Vec<String>> {
     let mut stmt = conn.prepare_cached(THROWAWAY_SUBAGENTS_SQL)?;
     let rows = stmt.query_map(params![params.root_session_id], |row| row.get(0))?;
+    rows.collect()
+}
+
+const ORPHANED_THROWAWAYS_SQL: &str = r"SELECT s.id FROM sessions s
+JOIN sessions r ON r.id = COALESCE(s.root_session_id, s.parent_session_id)
+WHERE s.throwaway = 1 AND r.archived = 1
+ AND NOT EXISTS (SELECT 1 FROM session_successors h WHERE h.source = s.id)
+ORDER BY s.created_at, s.id";
+
+pub fn orphaned_throwaways(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(ORPHANED_THROWAWAYS_SQL)?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
     rows.collect()
 }
 

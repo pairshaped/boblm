@@ -27,7 +27,7 @@ Archiving a root first goes through the archive limits (ADR 0055) and archives t
 other subagents. Only then does it delete the root's throwaway subagents, so a refused archive
 deletes nothing. The store never archives a throwaway subagent: a root's archive skips them
 (including one spawned while the archive ran), and archiving one directly is refused with a
-sentence. They are deleted right after, and a retry of the archive finishes any that remain. Deleting a root deletes all its subagents, as for any chat. A throwaway chat is never
+sentence unless it is a handoff source. They are deleted right after, and a retry of the archive finishes any that remain. Deleting a root deletes all its subagents, as for any chat. A throwaway chat is never
 archived, so it never counts toward either archive limit.
 
 A throwaway handoff source keeps the ordinary handoff lifecycle: the server archives it and
@@ -49,3 +49,12 @@ instead of archived.
 A retry of an archive request on a throwaway that is already deleted answers as the first request
 did: the deletion receipt records the flag. If the chat's last status cannot be read before the
 deletion, the reply carries a placeholder status marked archived rather than an error.
+
+The delete after a root's archive can be missed (a crash, or a refusal such as a credential being
+saved). The scheduler tick repairs this: it deletes every throwaway subagent whose root is archived
+or deleted, through the ordinary delete path with its normal refusals, and retries on the next tick.
+Failures are logged at most once per prune interval.
+
+The archive-retry lookup resolves a deleted throwaway by its full ID or a unique prefix within the
+caller's project, using the project recorded on the deletion receipt. An ambiguous prefix stays an
+error.

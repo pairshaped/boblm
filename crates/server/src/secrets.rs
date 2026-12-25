@@ -412,6 +412,12 @@ impl App {
             SecretClaim::Unknown => {
                 return Ok(reply("closed", "There is no such credential request. It may belong to an older run of the server; ask the chat to request it again.".into()));
             }
+            SecretClaim::Deleting => {
+                return Ok(reply(
+                    "closed",
+                    "This chat is being deleted, so the credential was not saved and nothing was written. Ask for it again in a chat that is staying.".into(),
+                ));
+            }
             SecretClaim::Closed(state) => {
                 if let Some(request) = self.find_request(&id).await?
                     && state == "expired"

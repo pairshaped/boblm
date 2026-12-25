@@ -21,7 +21,15 @@ SELECT throwaway FROM sessions WHERE id = @id;
 -- func: throwaway_subagents
 SELECT id FROM sessions
 WHERE throwaway = 1 AND (root_session_id = @root_session_id OR parent_session_id = @root_session_id)
+ AND NOT EXISTS (SELECT 1 FROM session_successors h WHERE h.source = sessions.id)
 ORDER BY created_at, id;
+
+-- func: orphaned_throwaways
+SELECT s.id FROM sessions s
+JOIN sessions r ON r.id = COALESCE(s.root_session_id, s.parent_session_id)
+WHERE s.throwaway = 1 AND r.archived = 1
+ AND NOT EXISTS (SELECT 1 FROM session_successors h WHERE h.source = s.id)
+ORDER BY s.created_at, s.id;
 
 -- func: set_model_effort
 UPDATE sessions SET model = @model, effort = @effort, speed = @speed WHERE id = @id;

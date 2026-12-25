@@ -109,6 +109,12 @@ pub struct CompactContext {
     pub window: Option<u64>,
     pub percent: Option<f64>,
 }
+/// A runner's hold flags, saved while a deletion has the agent stopped.
+struct HoldState {
+    held: bool,
+    hold_reason: Option<String>,
+    disconnect_hold: bool,
+}
 #[derive(Clone)]
 pub struct SessionHandle {
     tx: mpsc::Sender<Command>,
@@ -125,6 +131,10 @@ pub struct RunningSession {
 enum Action {
     Delete,
     PrepareDelete,
+    /// Stop the chat for deletion only if it is stale: the runner checks, in its own serialized
+    /// command stream and before it stops anything, that it holds no input, turn or job and that
+    /// the chat has had no activity since the Unix-millisecond cutoff (ADR 0057).
+    PrepareDeleteIfStale(i64),
     CancelPrepareDelete,
     DeleteByAgent {
         request_id: String,
@@ -309,6 +319,16 @@ impl SessionHandle {
     pub async fn prepare_delete(&self) -> Result<()> {
         self.call(Action::PrepareDelete).await.map(|_| ())
     }
+    /// Stop a stale chat for deletion unless the runner finds it busy or active since `cutoff`.
+    /// False means nothing was stopped or changed.
+    pub async fn prepare_delete_if_stale(&self, cutoff: i64) -> Result<bool> {
+        match self.call(Action::PrepareDeleteIfStale(cutoff)).await? {
+            Reply::Accepted(value) => Ok(value),
+            _ => Err(Error::Closed),
+        }
+    }
+    /// Undo a preparation: the chat is not deleted after all, so its agent may run again and
+    /// input that arrived stays deliverable.
     pub async fn cancel_prepared_deletion(&self) -> Result<()> {
         self.call(Action::CancelPrepareDelete).await.map(|_| ())
     }
@@ -392,6 +412,7 @@ impl RunningSession {
             compacting: false,
             held: true,
             hold_reason: None,
+            hold_before_delete: None,
             disconnect_hold: false,
             last_jobs: None,
             stopped,
@@ -523,6 +544,9 @@ struct Actor {
     compacting: bool,
     held: bool,
     hold_reason: Option<String>,
+    /// The hold state before a deletion stopped the agent, restored if the deletion is cancelled
+    /// or refused so the chat is not left held with input nobody will deliver.
+    hold_before_delete: Option<HoldState>,
     /// The hold came from the child going away, not from an owner action or an error, so an
     /// account move may clear it (ADR 0047).
     disconnect_hold: bool,
@@ -815,6 +839,10 @@ impl Actor {
                                 let _ = command.reply.send(Ok(Reply::Done));
                                 continue;
                             }
+                            Action::PrepareDeleteIfStale(_) => {
+                                let _ = command.reply.send(Ok(Reply::Accepted(true)));
+                                continue;
+                            }
                             Action::Delete
                             | Action::CancelPrepareDelete
                             | Action::Shutdown
@@ -825,7 +853,10 @@ impl Actor {
                             }
                         }
                     }
-                    let preparing = matches!(command.action, Action::PrepareDelete);
+                    let preparing = matches!(
+                        command.action,
+                        Action::PrepareDelete | Action::PrepareDeleteIfStale(_)
+                    );
                     deletion_prepared = None;
                     let shutdown = matches!(command.action, Action::Shutdown);
                     let deleting = matches!(
@@ -836,7 +867,7 @@ impl Actor {
                     let result = self.execute(command.action).await;
                     let succeeded = result.is_ok();
                     let handed_off = matches!(&result, Ok(Reply::Replacement(_)));
-                    if preparing && succeeded {
+                    if preparing && succeeded && !matches!(&result, Ok(Reply::Accepted(false))) {
                         // Publish before acknowledging, then wait for the coordinator.
                         // No timer may write rows while the root commits its cascade.
                         self.publish_status().await?;
@@ -951,7 +982,19 @@ impl Actor {
             Action::SendAutomated(..) | Action::SubagentResult(..) => {
                 unreachable!("completion was handled above")
             }
-            Action::CancelPrepareDelete => Ok(Reply::Done),
+            Action::CancelPrepareDelete => {
+                self.restore_hold_after_cancelled_delete().await?;
+                Ok(Reply::Done)
+            }
+            Action::PrepareDeleteIfStale(cutoff) => {
+                if !self.quiet_for_stale_delete(cutoff).await? {
+                    return Ok(Reply::Accepted(false));
+                }
+                self.remember_hold();
+                self.finish_stop(true).await?;
+                self.disconnect().await?;
+                Ok(Reply::Accepted(true))
+            }
             Action::Delete | Action::PrepareDelete | Action::DeleteByAgent { .. } => {
                 // A root's cascade has already removed its prepared children's
                 // rows. Acknowledge their deletion so those runners exit too.
@@ -973,17 +1016,24 @@ impl Actor {
                     _ => None,
                 };
                 let prepare_only = matches!(action, Action::PrepareDelete);
+                self.remember_hold();
                 self.finish_stop(true).await?;
                 self.disconnect().await?;
                 let id = self.id.clone();
                 if !prepare_only {
-                    self.db(move |store| match agent {
-                        Some((request_id, caller, prefix)) => {
-                            store.delete_session_by_agent(&id, &request_id, &caller, &prefix)
-                        }
-                        None => store.delete_session(&id),
-                    })
-                    .await?;
+                    let deleted = self
+                        .db(move |store| match agent {
+                            Some((request_id, caller, prefix)) => {
+                                store.delete_session_by_agent(&id, &request_id, &caller, &prefix)
+                            }
+                            None => store.delete_session(&id),
+                        })
+                        .await;
+                    // A refused deletion leaves the chat in place, so it must not stay held.
+                    if let Err(error) = deleted {
+                        self.restore_hold_after_cancelled_delete().await?;
+                        return Err(error);
+                    }
                 }
                 Ok(Reply::Done)
             }
@@ -2338,6 +2388,60 @@ impl Actor {
             let _ = reply.send(Ok(Reply::Done));
         }
         Ok(())
+    }
+    /// Save the hold flags before a deletion stops the agent, unless an earlier preparation of
+    /// this runner already saved them.
+    fn remember_hold(&mut self) {
+        if self.hold_before_delete.is_none() {
+            self.hold_before_delete = Some(HoldState {
+                held: self.held,
+                hold_reason: self.hold_reason.clone(),
+                disconnect_hold: self.disconnect_hold,
+            });
+        }
+    }
+    /// A deletion that stopped the agent did not happen. Put the hold flags back as they were,
+    /// so queued input is delivered again; the next pump starts the agent for it. Input that the
+    /// stop made uncertain stays held for the owner, as a stop always does.
+    async fn restore_hold_after_cancelled_delete(&mut self) -> Result<()> {
+        let Some(before) = self.hold_before_delete.take() else {
+            return Ok(());
+        };
+        let uncertain = self
+            .messages
+            .values()
+            .any(|message| message.delivery_state == "uncertain");
+        if !uncertain {
+            self.held = before.held;
+            self.hold_reason = before.hold_reason;
+            self.disconnect_hold = before.disconnect_hold;
+        }
+        self.refresh().await
+    }
+    /// The checks a stale deletion makes before it stops anything. The runner handles one
+    /// command at a time, so nothing can be accepted between these checks and the stop.
+    async fn quiet_for_stale_delete(&mut self, cutoff: i64) -> Result<bool> {
+        if self.active
+            || self.compacting
+            || self.stop_deadline.is_some()
+            || !self.pending.is_empty()
+            || !self.outstanding_tools.is_empty()
+            || self
+                .jobs
+                .as_ref()
+                .is_some_and(|jobs| !jobs.tasks.is_empty())
+            || self.messages.values().any(|message| {
+                matches!(
+                    message.delivery_state.as_str(),
+                    "queued" | "dispatching" | "uncertain"
+                )
+            })
+        {
+            return Ok(false);
+        }
+        let id = self.id.clone();
+        self.db(move |store| store.reader()?.is_stale(&id, cutoff))
+            .await
     }
     async fn disconnect(&mut self) -> Result<()> {
         self.prompt_suggestion = None;

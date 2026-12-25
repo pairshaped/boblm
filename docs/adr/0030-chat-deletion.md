@@ -71,3 +71,17 @@ The stale-chat check (ADR 0057) deletes a subagent through the same reservation,
 subagent is still stale: the server tests that after reserving it, and the deleting transaction
 tests it again, so a message or reopen that arrives during the sweep keeps the chat and its
 queued message.
+
+Before deleting, the server reserves the chat and every subagent under it
+(`sessions.deletion_reserved_at`, a durable mark that expires after
+`DELETION_RESERVATION_TTL`, so a crash cannot block a chat forever). The refusal checks run in
+the reserving transaction. While a reservation is live, a cross-provider handoff request and a
+credential save on any chat in the set are refused with a sentence, so neither can start between
+the checks and the delete. The reservation is released when the deletion finishes or fails.
+
+The deleting runner remembers its hold state before it stops anything. Cancelling a prepared
+deletion restores it, so a chat whose deletion was refused takes input again and a queued message
+is delivered. Stale deletion uses a conditional prepare: the runner checks that it is quiet and
+still stale before it stops anything, and refuses otherwise. That prepare is a new runner action,
+so older persistent runners cannot handle it; restart them before relying on stale deletion
+(ADR 0040).

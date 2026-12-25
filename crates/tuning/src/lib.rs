@@ -228,6 +228,10 @@ pub const COMMAND_QUEUE_CAPACITY: usize = 64;
 pub const CONTROL_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// Effort for new owner chats (contract) and routine planning and implementation.
 pub const DEFAULT_EFFORT: &str = "medium";
+/// How long a chat's deletion reservation holds off a cross-provider handoff or a credential
+/// save on it. A deletion finishes or releases its reservation long before this; the limit only
+/// frees a chat whose deleting process died (ADR 0030).
+pub const DELETION_RESERVATION_TTL: Duration = Duration::from_secs(5 * 60);
 /// Model a new chat starts with (contract). Existing chats retain their selection.
 pub const DEFAULT_MODEL: &str = MODEL_OPUS;
 /// Port `boblm init` writes into a new config.

@@ -1300,15 +1300,15 @@ async fn delete_chat_inner(
         Ok(())
     } else {
         // Every refusal for the whole deletion set is raised here, before any agent is stopped
-        // or any row is removed, so a refused deletion changes nothing. The reservation above
-        // keeps new work from reaching these chats while the set is checked.
+        // or any row is removed, so a refused deletion changes nothing. The set is reserved in
+        // the database in the same step: until the deletion ends, no handoff or credential
+        // save can start on a chat in it, so these checks stay true for the whole cascade.
         let store = app.store.clone();
         let checked = session_id.clone();
         let proceed = tokio::task::spawn_blocking(move || -> Result<bool, boblm_store::Error> {
-            let reader = store.reader()?;
-            reader.check_deletion(&checked)?;
+            store.reserve_deletion(&checked, crate::schedule::now_ms())?;
             match stale {
-                Some(cutoff) => reader.is_stale(&checked, cutoff),
+                Some(cutoff) => store.reader()?.is_stale(&checked, cutoff),
                 None => Ok(true),
             }
         })
@@ -1332,10 +1332,24 @@ async fn delete_chat_inner(
             },
         };
         if result.is_err() {
-            for id in &related {
-                if let Some(child) = runners.get(id) {
-                    let _ = child.handle().cancel_prepared_deletion().await;
+            // Whatever was stopped for the deletion runs again, including the chat itself.
+            for id in related.iter().chain(std::iter::once(&session_id)) {
+                if let Some(runner) = runners.get(id) {
+                    let _ = runner.handle().cancel_prepared_deletion().await;
                 }
+            }
+        }
+        if result.is_err() || !deleted {
+            let store = app.store.clone();
+            let id = session_id.clone();
+            if let Err(error) = tokio::task::spawn_blocking(move || store.release_deletion(&id))
+                .await
+                .map_err(ApiError::internal)
+                .and_then(|released| released.map_err(ApiError::from))
+            {
+                eprintln!(
+                    "A deletion that did not happen could not release its reservation: {error}. Handoffs and credential saves on the chat wait until it expires."
+                );
             }
         }
         result
@@ -1353,9 +1367,10 @@ async fn delete_chat_inner(
     Ok(deleted)
 }
 
-/// Delete one stale chat: stop its agent, then delete its rows only if the chat is still stale
-/// in the deleting transaction. A message or reopen that slipped in after the reservation leaves
-/// the chat in place (`deleted` stays false) with its agent free to resume.
+/// Delete one stale chat. The runner checks, before it stops anything, that the chat holds no
+/// input, turn or job and has had no activity since `cutoff`; the deleting transaction checks
+/// again as a backstop. If either refuses, nothing is deleted (`deleted` stays false) and the
+/// agent is free to run again, with any input that arrived still deliverable.
 async fn delete_stale_reserved(
     app: &App,
     session_id: &str,
@@ -1363,20 +1378,26 @@ async fn delete_stale_reserved(
     runners: &mut BTreeMap<String, RunningSession>,
     deleted: &mut bool,
 ) -> Result<(), ApiError> {
+    let mut prepared = false;
     if let Some(session) = runners.get(session_id) {
-        session.handle().prepare_delete().await?;
+        if !session.handle().prepare_delete_if_stale(cutoff).await? {
+            *deleted = false;
+            return Ok(());
+        }
+        prepared = true;
     }
     let store = app.store.clone();
     let id = session_id.to_owned();
     let removed = tokio::task::spawn_blocking(move || store.delete_session_if_stale(&id, cutoff))
         .await
-        .map_err(ApiError::internal)??;
-    if !removed {
+        .map_err(ApiError::internal)
+        .and_then(|removed| removed.map_err(ApiError::from));
+    if !matches!(removed, Ok(true)) {
         *deleted = false;
-        if let Some(session) = runners.get(session_id) {
+        if prepared && let Some(session) = runners.get(session_id) {
             let _ = session.handle().cancel_prepared_deletion().await;
         }
-        return Ok(());
+        return removed.map(|_| ());
     }
     if let Some(session) = runners.remove(session_id)
         && let Err(error) = session.handle().delete().await

@@ -30,16 +30,21 @@ impl Reader {
     /// Check the whole deletion set, the chat and its subagents, for anything that would refuse
     /// the deletion, so the caller can stop before it stops an agent or removes a row.
     pub fn check_deletion(&self, id: &str) -> Result<()> {
-        if self.session_deleted(id)? {
-            return Ok(());
-        }
-        deletable(&self.conn, id)?;
-        for subagent in sql::subagents(&self.conn, sql::SubagentsParams { id })? {
-            if !self.session_deleted(&subagent)? {
-                deletable(&self.conn, &subagent)?;
-            }
-        }
-        Ok(())
+        check_set(&self.conn, id)
+    }
+    /// The one deleted throwaway in the caller's project whose ID starts with `prefix`, for an
+    /// archive request retried after the chat was deleted (ADR 0056). None when there is no
+    /// such chat or the prefix matches more than one.
+    pub fn deleted_throwaway_in_project(
+        &self,
+        prefix: &str,
+        caller: &str,
+    ) -> Result<Option<String>> {
+        let mut found = sql::deleted_throwaways_in_project(
+            &self.conn,
+            sql::DeletedThrowawaysInProjectParams { prefix, caller },
+        )?;
+        Ok(if found.len() == 1 { found.pop() } else { None })
     }
     pub fn deleted_uploads(&self) -> Result<Vec<String>> {
         Ok(sql::pending_uploads(&self.conn)?)
@@ -56,6 +61,28 @@ impl Store {
         for subagent in subagents {
             delete_one(&tx, &subagent, None)?;
         }
+        tx.commit()?;
+        Ok(())
+    }
+    /// Reserve a chat and its subagents for deletion, after checking that nothing in the set
+    /// refuses it. While the reservation lasts, no cross-provider handoff or credential save can
+    /// start on any chat in the set, so the check stays true until the deletion finishes.
+    /// Release it when the deletion does not happen; deleting the chat removes it.
+    pub fn reserve_deletion(&self, id: &str, now: i64) -> Result<()> {
+        let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
+        let tx = conn.transaction()?;
+        if !sql::was_deleted(&tx, sql::WasDeletedParams { id })?.is_empty() {
+            return Ok(());
+        }
+        check_set(&tx, id)?;
+        sql::reserve_set(&tx, sql::ReserveSetParams { id, now: Some(now) })?;
+        tx.commit()?;
+        Ok(())
+    }
+    pub fn release_deletion(&self, id: &str) -> Result<()> {
+        let mut conn = self.writer.lock().map_err(|_| Error::Poisoned)?;
+        let tx = conn.transaction()?;
+        sql::release_set(&tx, sql::ReleaseSetParams { id })?;
         tx.commit()?;
         Ok(())
     }
@@ -153,6 +180,37 @@ fn deletable(conn: &rusqlite::Connection, id: &str) -> Result<()> {
         return Err(Error::ChatDeletion("This chat is saving a credential. Wait for that operation to finish before deleting it.".into()));
     }
     Ok(())
+}
+
+/// Check the chat and every subagent in its deletion set that is not already deleted.
+fn check_set(conn: &rusqlite::Connection, id: &str) -> Result<()> {
+    if !sql::was_deleted(conn, sql::WasDeletedParams { id })?.is_empty() {
+        return Ok(());
+    }
+    deletable(conn, id)?;
+    for subagent in sql::subagents(conn, sql::SubagentsParams { id })? {
+        if sql::was_deleted(conn, sql::WasDeletedParams { id: &subagent })?.is_empty() {
+            deletable(conn, &subagent)?;
+        }
+    }
+    Ok(())
+}
+
+/// Whether a deletion currently holds this chat (ADR 0030). A handoff or credential save may
+/// not start on it, so the checks the deletion made stay true until it finishes.
+pub(crate) fn reserved(conn: &rusqlite::Connection, id: &str, now: i64) -> Result<bool> {
+    let ttl = i64::try_from(boblm_tuning::DELETION_RESERVATION_TTL.as_millis()).unwrap_or(i64::MAX);
+    Ok(sql::reserved(
+        conn,
+        sql::ReservedParams {
+            id,
+            after: now.saturating_sub(ttl),
+        },
+    )?
+    .first()
+    .copied()
+    .unwrap_or(0)
+        > 0)
 }
 
 fn delete_one(tx: &rusqlite::Transaction<'_>, id: &str, actor: Option<&str>) -> Result<()> {
