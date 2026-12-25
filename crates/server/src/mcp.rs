@@ -800,10 +800,10 @@ impl Peers {
                 Err(error) if error.starts_with("More than one") => return Err(error),
                 Err(error) => {
                     // A retry after a throwaway was deleted gets the same answer as the first
-                    // request, found by unique prefix within the caller's project.
-                    let (prefix, asker) = (id.trim().to_owned(), caller.clone());
+                    // request, found by unique prefix.
+                    let prefix = id.trim().to_owned();
                     let gone = self.app.blocking("check whether the chat was deleted", move |store| {
-                        store.reader()?.deleted_throwaway_in_project(&prefix, &asker)
+                        store.reader()?.deleted_throwaway_by_prefix(&prefix)
                     }).await?;
                     return match gone {
                         Some(deleted) => Ok(serde_json::json!({"sessionId":deleted,"archived":false,"deleted":true,"historyRetained":false,"note":"This chat was a throwaway, so it was deleted instead of archived."})),
@@ -843,7 +843,7 @@ impl Peers {
         }.await)
     }
     #[tool(
-        description = "Permanently delete a chat in your project by full ID or unique prefix, archived or not. A chat that is still running is stopped first, along with its background jobs. Deleting a root chat also deletes its subagents. Removes BobLM's chat history, uploads and stored transcripts; the provider's own transcript files remain. When a one-off peer or subagent has finished and you do not need its transcript, delete it with this tool instead of only archiving it; archive_peer is for chats worth keeping. Refuses your own chat, chats with unanswered owner questions, and chats that are mid-handoff. Supply a fresh requestId UUID and reuse it only for an identical explicit retry, which returns the same deletion receipt."
+        description = "Permanently delete a chat in any project by full ID or a prefix unique across all projects, archived or not, including chats the owner created. A chat that is still running is stopped first, along with its background jobs. Deleting a root chat also deletes its subagents. Removes BobLM's chat history, uploads and stored transcripts; the provider's own transcript files remain. When a one-off peer or subagent has finished and you do not need its transcript, delete it with this tool instead of only archiving it; archive_peer is for chats worth keeping. Refuses your own chat, chats with unanswered owner questions, and chats that are mid-handoff. Supply a fresh requestId UUID and reuse it only for an identical explicit retry, which returns the same deletion receipt."
     )]
     async fn delete_chat(
         &self,

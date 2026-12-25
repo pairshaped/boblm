@@ -24,10 +24,11 @@ Upload paths remain in a cleanup queue until their files are removed; deletion r
 server startup retry that cleanup. A credential currently being saved must finish before its
 chat can be deleted.
 
-Agents use `delete_chat(sessionIdPrefix, requestId)`. The server resolves full IDs
-and unique prefixes within the caller's project. Missing targets and targets in
-other projects receive the same refusal. The target must not be the caller and must
-have no unanswered owner question. Unanswered means not retired, without an answer, and
+Agents use `delete_chat(sessionIdPrefix, requestId)`. The server resolves a full ID,
+or a prefix unique across all projects, so an agent may delete any chat in any
+project, including chats the owner created. A prefix that matches more than one chat
+is refused with a request for a longer prefix or the full ID. The target must not be
+the caller and must have no unanswered owner question. Unanswered means not retired, without an answer, and
 not set aside for discussion, as for idle nudges. The same question and self-deletion
 guards cover every subagent in a cascade.
 

@@ -326,31 +326,16 @@ pub fn save_agent_receipt(
 }
 
 #[derive(Debug)]
-pub struct ProjectTargetsParams<'a> {
-    pub caller: &'a str,
+pub struct PrefixTargetsParams<'a> {
+    pub prefix: &'a str,
 }
 
-const PROJECT_TARGETS_SQL: &str = r"SELECT target.id, target.archived FROM sessions target JOIN sessions caller ON caller.id = ?1
-WHERE caller.project_id IS NOT NULL AND target.project_id = caller.project_id
-ORDER BY target.id";
+const PREFIX_TARGETS_SQL: &str = r"SELECT id FROM sessions WHERE substr(id, 1, length(?1)) = ?1
+ORDER BY id";
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProjectTargetsRow {
-    pub id: String,
-    pub archived: bool,
-}
-
-pub fn project_targets(
-    conn: &Connection,
-    params: ProjectTargetsParams<'_>,
-) -> Result<Vec<ProjectTargetsRow>> {
-    let mut stmt = conn.prepare_cached(PROJECT_TARGETS_SQL)?;
-    let rows = stmt.query_map(params![params.caller], |row| {
-        Ok(ProjectTargetsRow {
-            id: row.get(0)?,
-            archived: row.get(1)?,
-        })
-    })?;
+pub fn prefix_targets(conn: &Connection, params: PrefixTargetsParams<'_>) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare_cached(PREFIX_TARGETS_SQL)?;
+    let rows = stmt.query_map(params![params.prefix], |row| row.get(0))?;
     rows.collect()
 }
 
@@ -430,22 +415,19 @@ pub fn reserved(conn: &Connection, params: ReservedParams<'_>) -> Result<Vec<i64
 }
 
 #[derive(Debug)]
-pub struct DeletedThrowawaysInProjectParams<'a> {
+pub struct DeletedThrowawaysParams<'a> {
     pub prefix: &'a str,
-    pub caller: &'a str,
 }
 
-const DELETED_THROWAWAYS_IN_PROJECT_SQL: &str = r"SELECT d.id FROM deleted_sessions d
-WHERE d.throwaway = 1 AND substr(d.id, 1, length(?1)) = ?1
- AND (d.project_id = (SELECT project_id FROM sessions WHERE id = ?2)
-  OR (d.project_id IS NULL AND d.id = ?1))
-ORDER BY d.id";
+const DELETED_THROWAWAYS_SQL: &str = r"SELECT id FROM deleted_sessions
+WHERE throwaway = 1 AND substr(id, 1, length(?1)) = ?1
+ORDER BY id";
 
-pub fn deleted_throwaways_in_project(
+pub fn deleted_throwaways(
     conn: &Connection,
-    params: DeletedThrowawaysInProjectParams<'_>,
+    params: DeletedThrowawaysParams<'_>,
 ) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare_cached(DELETED_THROWAWAYS_IN_PROJECT_SQL)?;
-    let rows = stmt.query_map(params![params.prefix, params.caller], |row| row.get(0))?;
+    let mut stmt = conn.prepare_cached(DELETED_THROWAWAYS_SQL)?;
+    let rows = stmt.query_map(params![params.prefix], |row| row.get(0))?;
     rows.collect()
 }

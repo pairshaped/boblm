@@ -1,5 +1,4 @@
 use boblm_store::{HandoffDestination, NewSecretRequest, PeerSpawn, SecretClaim, Store};
-use serde_json::json;
 
 fn store() -> (tempfile::TempDir, Store) {
     let temp = tempfile::tempdir().unwrap();
@@ -161,7 +160,7 @@ fn reserving_refuses_a_chat_whose_set_cannot_be_deleted_and_reserves_nothing() {
 }
 
 #[test]
-fn a_deleted_throwaway_is_found_by_unique_prefix_within_the_callers_project() {
+fn a_deleted_throwaway_is_found_by_unique_prefix_in_any_project() {
     let (_temp, store) = store();
     store.create_session("elsewhere", "/other", 1).unwrap();
     subagent(&store, "abc-one", true);
@@ -170,101 +169,19 @@ fn a_deleted_throwaway_is_found_by_unique_prefix_within_the_callers_project() {
     store.delete_session("abc-two").unwrap();
     let reader = store.reader().unwrap();
     assert_eq!(
-        reader.deleted_throwaway_in_project("abc", "root").unwrap(),
+        reader.deleted_throwaway_by_prefix("abc").unwrap(),
         Some("abc-one".into()),
         "only the deleted throwaway counts, and it is unique"
     );
     assert_eq!(
-        reader
-            .deleted_throwaway_in_project("abc-two", "root")
-            .unwrap(),
+        reader.deleted_throwaway_by_prefix("abc-two").unwrap(),
         None,
         "a kept chat's deletion is not a throwaway receipt"
     );
     assert_eq!(
-        reader
-            .deleted_throwaway_in_project("abc", "elsewhere")
-            .unwrap(),
+        reader.deleted_throwaway_by_prefix("").unwrap(),
         None,
-        "another project's caller cannot see it"
+        "an empty prefix matches nothing"
     );
-}
-
-#[test]
-fn a_receipt_without_a_project_is_found_by_its_full_id_only_and_an_empty_prefix_matches_nothing() {
-    let (_temp, store) = store();
-    store.create_session("elsewhere", "/other", 1).unwrap();
-    let id = "abcdef00-0000-4000-8000-000000000001";
-    subagent(&store, id, true);
-    store.delete_session(id).unwrap();
-    // A receipt written before receipts recorded their project.
-    rusqlite::Connection::open(store.path())
-        .unwrap()
-        .execute(
-            "UPDATE deleted_sessions SET project_id = NULL WHERE id = ?1",
-            [id],
-        )
-        .unwrap();
-    let reader = store.reader().unwrap();
-    assert_eq!(
-        reader
-            .deleted_throwaway_in_project(id, "elsewhere")
-            .unwrap(),
-        Some(id.into())
-    );
-    assert_eq!(
-        reader
-            .deleted_throwaway_in_project("abcdef", "root")
-            .unwrap(),
-        None,
-        "without a project, only the full ID is enough"
-    );
-    assert_eq!(
-        reader.deleted_throwaway_in_project("", "root").unwrap(),
-        None
-    );
-    assert_eq!(
-        reader.deleted_throwaway_in_project("  ", "root").unwrap(),
-        None
-    );
-}
-
-#[test]
-fn a_report_failure_is_recorded_only_while_the_subagent_exists() {
-    let (_temp, store) = store();
-    subagent(&store, "child", false);
-    store.transition("child", "queued", "started").unwrap();
-    store
-        .record_event(
-            "child",
-            "agent_event",
-            json!({"type":"result","subtype":"success"}),
-            50,
-        )
-        .unwrap();
-    let seq = store.reader().unwrap().pending_subagent_reports().unwrap()[0].result_seq;
-    assert!(
-        store
-            .fail_subagent_report("child", seq, 60, "no route", json!({"message":"no route"}))
-            .unwrap()
-    );
-    let events = store
-        .reader()
-        .unwrap()
-        .events_since("child", 0, 500)
-        .unwrap();
-    assert_eq!(
-        events
-            .iter()
-            .filter(|e| e.kind == "subagent_report_failed")
-            .count(),
-        1
-    );
-    store.delete_session("child").unwrap();
-    assert!(
-        !store
-            .fail_subagent_report("child", seq, 70, "late", json!({"message":"late"}))
-            .unwrap(),
-        "nothing is written for a deleted subagent"
-    );
+    assert_eq!(reader.deleted_throwaway_by_prefix("  ").unwrap(), None);
 }

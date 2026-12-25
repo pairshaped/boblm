@@ -55,6 +55,6 @@ saved). The scheduler tick repairs this: it deletes every throwaway subagent who
 or deleted, through the ordinary delete path with its normal refusals, and retries on the next tick.
 Failures are logged at most once per prune interval.
 
-The archive-retry lookup resolves a deleted throwaway by its full ID or a unique prefix within the
-caller's project, using the project recorded on the deletion receipt. An ambiguous or empty prefix stays an
-error. A receipt written before it recorded a project is found by its full ID alone.
+The archive-retry lookup resolves a deleted throwaway by its full ID or a prefix unique across
+all projects, the same scope `archive_peer` uses for a live chat. An ambiguous or empty prefix stays an
+error.

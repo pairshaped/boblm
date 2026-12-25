@@ -32,22 +32,15 @@ impl Reader {
     pub fn check_deletion(&self, id: &str) -> Result<()> {
         check_set(&self.conn, id)
     }
-    /// The one deleted throwaway in the caller's project whose ID starts with `prefix`, for an
-    /// archive request retried after the chat was deleted (ADR 0056). None when there is no
-    /// such chat or the prefix matches more than one. A receipt written before it recorded a
-    /// project is found by its full ID alone. An empty prefix matches nothing.
-    pub fn deleted_throwaway_in_project(
-        &self,
-        prefix: &str,
-        caller: &str,
-    ) -> Result<Option<String>> {
+    /// The one deleted throwaway whose ID starts with `prefix`, in any project, for an archive
+    /// request retried after the chat was deleted (ADR 0056). None when there is no such chat or
+    /// the prefix matches more than one. An empty prefix matches nothing.
+    pub fn deleted_throwaway_by_prefix(&self, prefix: &str) -> Result<Option<String>> {
         if prefix.trim().is_empty() {
             return Ok(None);
         }
-        let mut found = sql::deleted_throwaways_in_project(
-            &self.conn,
-            sql::DeletedThrowawaysInProjectParams { prefix, caller },
-        )?;
+        let mut found =
+            sql::deleted_throwaways(&self.conn, sql::DeletedThrowawaysParams { prefix })?;
         Ok(if found.len() == 1 { found.pop() } else { None })
     }
     pub fn deleted_uploads(&self) -> Result<Vec<String>> {
@@ -107,7 +100,7 @@ impl Store {
         tx.commit()?;
         Ok(true)
     }
-    /// Resolve within the caller's project and check the entire deletion set. The
+    /// Resolve across all projects and check the entire deletion set. The
     /// transaction that deletes the chats repeats these checks before committing.
     pub fn prepare_agent_deletion(
         &self,
@@ -263,29 +256,17 @@ fn agent_deletion(
         }
         return Err(Error::ChatDeletion("This requestId was already used by another caller or with a different chat prefix. Use a fresh UUID for a new deletion.".into()));
     }
-    let targets = sql::project_targets(conn, sql::ProjectTargetsParams { caller })?;
-    let exact = targets.iter().find(|target| target.id == prefix);
-    let matches = targets
-        .iter()
-        .filter(|target| target.id.starts_with(prefix))
-        .collect::<Vec<_>>();
-    let target = match (exact, matches.as_slice()) {
-        (Some(target), _) => target,
-        (None, [target]) => *target,
-        (None, []) => return Err(Error::ChatDeletion("No matching chat is available in your project. Use inspect_peer with a chat ID from your project.".into())),
-        _ => return Err(Error::ChatDeletion("More than one chat in your project matches this prefix. Use the full chat ID.".into())),
+    let targets = sql::prefix_targets(conn, sql::PrefixTargetsParams { prefix })?;
+    let target = match (targets.iter().find(|id| *id == prefix), targets.as_slice()) {
+        (Some(target), _) | (None, [target]) => target,
+        (None, []) => return Err(Error::ChatDeletion("No chat's ID starts with this prefix. Call list_peers for current chat IDs.".into())),
+        _ => return Err(Error::ChatDeletion("More than one chat's ID starts with this prefix. Use more of the ID or the full chat ID.".into())),
     };
-    let subagents = sql::subagents(conn, sql::SubagentsParams { id: &target.id })?;
-    if subagents
-        .iter()
-        .any(|id| !targets.iter().any(|session| &session.id == id))
-    {
-        return Err(Error::ChatDeletion("No matching chat is available in your project. Use inspect_peer with a chat ID from your project.".into()));
-    }
-    if target.id == caller || subagents.iter().any(|id| id == caller) {
+    let subagents = sql::subagents(conn, sql::SubagentsParams { id: target })?;
+    if target == caller || subagents.iter().any(|id| id == caller) {
         return Err(Error::ChatDeletion("You cannot delete your own chat, including through its root's cascade. Ask another chat to delete it after your work is finished.".into()));
     }
-    for id in std::iter::once(&target.id).chain(subagents.iter()) {
+    for id in std::iter::once(target).chain(subagents.iter()) {
         if sql::pending_questions(conn, sql::PendingQuestionsParams { id })?
             .first()
             .copied()
@@ -299,6 +280,6 @@ fn agent_deletion(
         request_id: request_id.into(),
         caller: caller.into(),
         session_id_prefix: prefix.into(),
-        session_id: target.id.clone(),
+        session_id: target.clone(),
     })
 }

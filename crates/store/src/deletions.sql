@@ -68,10 +68,9 @@ SELECT request_id, caller, session_id_prefix, session_id FROM peer_delete_reques
 INSERT INTO peer_delete_requests (request_id, caller, session_id_prefix, session_id)
 VALUES (@request_id, @caller, @session_id_prefix, @session_id);
 
--- func: project_targets
-SELECT target.id, target.archived FROM sessions target JOIN sessions caller ON caller.id = @caller
-WHERE caller.project_id IS NOT NULL AND target.project_id = caller.project_id
-ORDER BY target.id;
+-- func: prefix_targets
+SELECT id FROM sessions WHERE substr(id, 1, length(@prefix)) = @prefix
+ORDER BY id;
 
 -- func: pending_questions
 SELECT COUNT(*) FROM questions WHERE session = @id AND retired = 0 AND answer IS NULL AND discuss_later = 0;
@@ -90,9 +89,7 @@ WHERE id = @id OR root_session_id = @id OR parent_session_id = @id;
 -- func: reserved
 SELECT COUNT(*) FROM sessions WHERE id = @id AND deletion_reserved_at > CAST(@after AS INTEGER);
 
--- func: deleted_throwaways_in_project
-SELECT d.id FROM deleted_sessions d
-WHERE d.throwaway = 1 AND substr(d.id, 1, length(@prefix)) = @prefix
- AND (d.project_id = (SELECT project_id FROM sessions WHERE id = @caller)
-  OR (d.project_id IS NULL AND d.id = @prefix))
-ORDER BY d.id;
+-- func: deleted_throwaways
+SELECT id FROM deleted_sessions
+WHERE throwaway = 1 AND substr(id, 1, length(@prefix)) = @prefix
+ORDER BY id;

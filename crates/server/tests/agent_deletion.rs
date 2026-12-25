@@ -330,7 +330,7 @@ async fn refused_agent_deletion_restores_the_root_and_releases_the_prepared_chil
 }
 
 #[tokio::test]
-async fn agent_deletion_refuses_other_projects_live_self_questions_and_open_subagents() {
+async fn agent_deletion_refuses_missing_self_and_questioned_chats() {
     let (temp, store) = fixture();
     child(&store);
     let app = App::open(store.clone(), Arc::new(NeverSpawn), TOKEN.into())
@@ -338,11 +338,7 @@ async fn agent_deletion_refuses_other_projects_live_self_questions_and_open_suba
         .unwrap();
     let router = app.router(Some(temp.path().into()));
     for (prefix, expected) in [
-        ("foreign", "No matching chat is available in your project."),
-        (
-            "does-not-exist",
-            "No matching chat is available in your project.",
-        ),
+        ("does-not-exist", "No chat's ID starts with this prefix."),
         ("caller", "You cannot delete your own chat"),
     ] {
         let reply = call(&router, "caller", prefix, &uuid::Uuid::new_v4().to_string()).await;
@@ -364,6 +360,63 @@ async fn agent_deletion_refuses_other_projects_live_self_questions_and_open_suba
     assert!(!store.reader().unwrap().session_deleted("target").unwrap());
     assert!(!store.reader().unwrap().session_deleted(CHILD).unwrap());
     app.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn agent_deletion_reaches_chats_in_other_projects_by_id_or_unique_prefix() {
+    let (temp, store) = fixture();
+    store
+        .create_session("foreign-one", "/other-project", 1)
+        .unwrap();
+    store
+        .create_session("foreign-two", "/third-project", 1)
+        .unwrap();
+    let app = App::open(store.clone(), Arc::new(NeverSpawn), TOKEN.into())
+        .await
+        .unwrap();
+    let router = app.router(Some(temp.path().into()));
+    let ambiguous = call(
+        &router,
+        "caller",
+        "foreign-",
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await;
+    assert_eq!(ambiguous["result"]["isError"], true, "{ambiguous}");
+    assert!(
+        text(&ambiguous).contains("More than one chat's ID starts with"),
+        "{ambiguous}"
+    );
+    // `foreign` is a prefix of both but is also a full ID, so it names exactly that chat.
+    let exact = call(
+        &router,
+        "caller",
+        "foreign",
+        &uuid::Uuid::new_v4().to_string(),
+    )
+    .await;
+    assert_eq!(exact["result"]["isError"], json!(false), "{exact}");
+    assert!(store.reader().unwrap().session_deleted("foreign").unwrap());
+    let request = uuid::Uuid::new_v4().to_string();
+    let prefixed = call(&router, "caller", "foreign-o", &request).await;
+    assert_eq!(prefixed["result"]["isError"], json!(false), "{prefixed}");
+    assert!(
+        store
+            .reader()
+            .unwrap()
+            .session_deleted("foreign-one")
+            .unwrap()
+    );
+    // The retry resolves through the receipt even though the prefix now matches nothing.
+    let retry = call(&router, "caller", "foreign-o", &request).await;
+    assert_eq!(retry["result"]["isError"], json!(false), "{retry}");
+    assert!(
+        !store
+            .reader()
+            .unwrap()
+            .session_deleted("foreign-two")
+            .unwrap()
+    );
 }
 
 #[tokio::test]
