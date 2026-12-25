@@ -194,6 +194,16 @@ small {
   white-space: nowrap;
   pointer-events: none;
 }
+.archive-count {
+  margin: 0;
+  padding: 8px 12px;
+  font-size: var(--font-size-tiny);
+  color: var(--color-muted);
+}
+.archive-count.full {
+  color: var(--color-error-text);
+  font-weight: 700;
+}
 .session > .chat-status.alert {
   color: var(--color-error-text);
   font-weight: 700;

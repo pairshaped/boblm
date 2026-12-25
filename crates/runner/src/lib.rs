@@ -843,7 +843,7 @@ impl Actor {
                         deletion_prepared = Some(self.status().await?);
                     }
                     let deleted = deleting && succeeded;
-                    let fatal = matches!(&result, Err(Error::Store(error)) if !error.is_busy() && !matches!(error, boblm_store::Error::MessageConflict | boblm_store::Error::ChatDeletion(_) | boblm_store::Error::ChatMoved(_) | boblm_store::Error::Handoff(_)))
+                    let fatal = matches!(&result, Err(Error::Store(error)) if !error.is_busy() && !matches!(error, boblm_store::Error::MessageConflict | boblm_store::Error::ArchiveLimit(_) | boblm_store::Error::ChatDeletion(_) | boblm_store::Error::ChatMoved(_) | boblm_store::Error::Handoff(_)))
                         || matches!(&result, Err(Error::Task(_)));
                     if defer_stop && result.is_ok() && self.stop_deadline.is_some() {
                         self.stop_replies.push(command.reply);

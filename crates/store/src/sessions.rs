@@ -322,6 +322,9 @@ impl Store {
         } else {
             Vec::new()
         };
+        if archived {
+            check_archive_limits(&tx, id, &subagents)?;
+        }
         set_one_archived(&tx, id, archived)?;
         for subagent in subagents {
             set_one_archived(&tx, &subagent, archived)?;
@@ -329,6 +332,86 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+}
+
+/// Refuse an archive that would pass either limit (ADR 0055). It counts the whole cascade: the
+/// chat and, for a root, its subagents. `set_one_archived` itself never refuses, so the
+/// handoff path (whose source is deleted right after) is not capped.
+fn check_archive_limits(
+    tx: &rusqlite::Transaction<'_>,
+    id: &str,
+    subagents: &[String],
+) -> Result<()> {
+    let mut newly = Vec::new();
+    for candidate in std::iter::once(id).chain(subagents.iter().map(String::as_str)) {
+        let current = crate::deletions::sql::archived(
+            tx,
+            crate::deletions::sql::ArchivedParams { id: candidate },
+        )?
+        .pop()
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+        let source = count(sql::is_handoff_source(
+            tx,
+            sql::IsHandoffSourceParams { id: candidate },
+        )?) > 0;
+        if !current && !source {
+            newly.push(candidate);
+        }
+    }
+    if newly.is_empty() {
+        return Ok(());
+    }
+    let link = sql::link(tx, sql::LinkParams { id })?
+        .pop()
+        .ok_or(rusqlite::Error::QueryReturnedNoRows)?;
+    let owner = link.root_session_id.or(link.parent_session_id);
+    let (root, adding) = match owner {
+        Some(root) => (root, 1),
+        // Archiving a root never counts against its own limit; its subagents do.
+        None => (
+            id.to_owned(),
+            newly.iter().filter(|candidate| **candidate != id).count(),
+        ),
+    };
+    if adding > 0 {
+        let kept = count(sql::archived_subagent_count(
+            tx,
+            sql::ArchivedSubagentCountParams {
+                root_session_id: &root,
+            },
+        )?);
+        let limit = boblm_tuning::ARCHIVED_SUBAGENT_LIMIT_PER_CHAT;
+        if kept + adding > limit {
+            return Err(Error::ArchiveLimit(if root == id {
+                format!(
+                    "Archiving this chat would leave it with {} archived subagents, but a chat may keep at most {limit}. Delete subagents you no longer need first, or delete this chat instead of archiving it.",
+                    kept + adding
+                )
+            } else {
+                format!(
+                    "This chat already has {kept} archived subagents, the most it may keep. Delete an archived subagent you no longer need, or delete this one instead of archiving it."
+                )
+            }));
+        }
+    }
+    let total = count(sql::archived_count(tx)?);
+    let limit = boblm_tuning::ARCHIVED_CHAT_LIMIT;
+    if total + newly.len() > limit {
+        return Err(Error::ArchiveLimit(format!(
+            "There are already {total} archived chats, and at most {limit} are kept; archiving {} would pass that. Delete archived chats you no longer need, or delete this chat instead of archiving it.",
+            if newly.len() == 1 {
+                "this chat".to_owned()
+            } else {
+                format!("this chat and its {} subagents", newly.len() - 1)
+            }
+        )));
+    }
+    Ok(())
+}
+fn count(rows: Vec<i64>) -> usize {
+    rows.first()
+        .and_then(|n| usize::try_from(*n).ok())
+        .unwrap_or(0)
 }
 
 pub(crate) fn set_one_archived(

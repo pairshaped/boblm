@@ -210,7 +210,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         output.push_str(&format!("export function parse{name}(value: unknown): {name} {{ return decode(contractSchema, {name:?}, value) as {name}; }}\n"));
     }
     output.push_str(&format!(
-        "export const limits = {{ maxChatNameChars: {}, maxAttachments: {}, maxBodyBytes: {}, maxUploadBytes: {}, maxMessageChars: {}, defaultModel: {:?}, defaultEffort: {:?}, historyPageSize: {}, historyMaxRows: {}, historyResumeLatestMs: {}, historyScrollIntentMs: {}, historyScrollThreshold: {}, longPressMs: {}, longPressMovePx: {}, maxProjectNameChars: {}, notificationHeartbeatMs: {}, browserConnectTimeoutMs: {}, subagentPollMs: {}, jobsVisibleLimit: {}, queuedMessageMaxAgeHours: {}, usageHighPercent: {}, sseSilenceMs: {} }} as const;\n",
+        "export const limits = {{ archivedChatLimit: {}, maxChatNameChars: {}, maxAttachments: {}, maxBodyBytes: {}, maxUploadBytes: {}, maxMessageChars: {}, defaultModel: {:?}, defaultEffort: {:?}, historyPageSize: {}, historyMaxRows: {}, historyResumeLatestMs: {}, historyScrollIntentMs: {}, historyScrollThreshold: {}, longPressMs: {}, longPressMovePx: {}, maxProjectNameChars: {}, notificationHeartbeatMs: {}, browserConnectTimeoutMs: {}, subagentPollMs: {}, jobsVisibleLimit: {}, queuedMessageMaxAgeHours: {}, usageHighPercent: {}, sseSilenceMs: {} }} as const;\n",
+        boblm_tuning::ARCHIVED_CHAT_LIMIT,
         boblm_tuning::MAX_CHAT_NAME_CHARS,
         boblm_tuning::MAX_ATTACHMENTS,
         boblm_tuning::MAX_BODY_BYTES,

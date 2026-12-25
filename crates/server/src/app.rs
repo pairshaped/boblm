@@ -827,6 +827,7 @@ impl From<boblm_store::Error> for ApiError {
             E::QuestionAnswered | E::QuestionConflict => conflict("question_conflict"),
             E::QuestionMissing => Self::invalid(error.to_string()),
             E::ChatDeletion(message) | E::Handoff(message) => Self::invalid(message.clone()),
+            E::ArchiveLimit(_) => conflict("archive_limit"),
             E::ReorderInvalid(message) => Self::invalid(message.clone()),
             _ => Self::internal(error),
         }

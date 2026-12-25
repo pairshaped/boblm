@@ -73,6 +73,24 @@ impl App {
                 continue;
             }
             if let Err(error) = handle.archive(true).await {
+                // A full archive (ADR 0055) clears when chats are deleted or pruned, so the
+                // idle subagent stays active and the refusal is logged once per prune interval.
+                if matches!(
+                    error,
+                    boblm_runner::Error::Store(boblm_store::Error::ArchiveLimit(_))
+                ) {
+                    static LAST_LOGGED: std::sync::atomic::AtomicI64 =
+                        std::sync::atomic::AtomicI64::new(0);
+                    let last = LAST_LOGGED.load(Ordering::Relaxed);
+                    if now.saturating_sub(last) >= millis(boblm_tuning::SUBAGENT_PRUNE_INTERVAL) {
+                        LAST_LOGGED.store(now, Ordering::Relaxed);
+                        eprintln!(
+                            "Left idle subagent {} active because it cannot be archived: {error}",
+                            boblm_protocol::client::shown(&id)
+                        );
+                    }
+                    continue;
+                }
                 eprintln!(
                     "Could not archive idle subagent {}: {error}. It will be checked again.",
                     boblm_protocol::client::shown(&id)

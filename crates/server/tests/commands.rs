@@ -1414,3 +1414,51 @@ async fn directory_picker_creates_and_validates_folders() {
     assert!(!root.path().join("missing").exists());
     app.shutdown().await.unwrap();
 }
+
+#[tokio::test]
+async fn archiving_past_the_limit_is_refused_with_a_plain_sentence() {
+    let (temp, app, router) = app().await;
+    command(
+        &router,
+        "addProject",
+        serde_json::json!({"projectId":P1,"path":temp.path()}),
+    )
+    .await;
+    let limit = boblm_tuning::ARCHIVED_CHAT_LIMIT;
+    for index in 0..=limit {
+        let id = format!("chat-{index:04}");
+        command(
+            &router,
+            "createSession",
+            serde_json::json!({"sessionId":id,"projectId":P1,"model":"sonnet","effort":null}),
+        )
+        .await;
+        let (status, reply) = command(
+            &router,
+            "archiveSession",
+            serde_json::json!({"sessionId":id}),
+        )
+        .await;
+        if index < limit {
+            assert_eq!(status, StatusCode::OK, "{reply}");
+        } else {
+            assert_eq!(status, StatusCode::CONFLICT, "{reply}");
+            assert_eq!(reply["code"], "archive_limit");
+            assert!(
+                text(&reply).contains("at most 100 are kept")
+                    && text(&reply).contains("delete this chat instead of archiving it"),
+                "{reply}"
+            );
+        }
+    }
+    // The refused chat is still active and still listed.
+    let (_, list) = command(&router, "listSessions", serde_json::json!({})).await;
+    let last = list["sessions"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{list}"))
+        .iter()
+        .find(|s| s["sessionId"] == format!("chat-{limit:04}"))
+        .unwrap();
+    assert_eq!(last["status"]["archived"], false);
+    app.shutdown().await.unwrap();
+}

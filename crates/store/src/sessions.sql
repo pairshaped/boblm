@@ -54,6 +54,20 @@ SELECT CAST(COALESCE((
 -- func: subagents
 SELECT id FROM sessions WHERE root_session_id = @root_session_id OR parent_session_id = @root_session_id ORDER BY created_at, id;
 
+-- Handed-off sources are archived by the server and deleted after a week (ADR 0054), so they
+-- never count toward the archive limits (ADR 0055).
+-- func: archived_count
+SELECT COUNT(*) FROM sessions
+WHERE archived = 1 AND id NOT IN (SELECT source FROM session_successors);
+
+-- func: archived_subagent_count
+SELECT COUNT(*) FROM sessions
+WHERE archived = 1 AND (root_session_id = @root_session_id OR parent_session_id = @root_session_id)
+  AND id NOT IN (SELECT source FROM session_successors);
+
+-- func: is_handoff_source
+SELECT COUNT(*) FROM session_successors WHERE source = @id;
+
 -- func: subagent_summary
 SELECT
  (SELECT COUNT(*) FROM sessions c

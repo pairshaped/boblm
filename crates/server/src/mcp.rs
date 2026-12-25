@@ -767,7 +767,7 @@ impl Peers {
         }.await)
     }
     #[tool(
-        description = "Stop and archive a session, preserving its history, resume ID, model and effort. Omit sessionIdPrefix for this session. Self-archive may close the connection before a reply; inspect from another session before retrying. Never deletes sessions."
+        description = "Stop and archive a session, preserving its history, resume ID, model and effort. Omit sessionIdPrefix for this session. Self-archive may close the connection before a reply; inspect from another session before retrying. Never deletes sessions. At most 100 chats are archived at once and one root keeps at most 5 archived subagents; past either limit this is refused, so use delete_chat for chats you do not need to keep."
     )]
     async fn archive_peer(
         &self,

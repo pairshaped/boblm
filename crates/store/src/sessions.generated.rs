@@ -342,6 +342,46 @@ pub fn subagents(conn: &Connection, params: SubagentsParams<'_>) -> Result<Vec<S
     rows.collect()
 }
 
+const ARCHIVED_COUNT_SQL: &str = r"SELECT COUNT(*) FROM sessions
+WHERE archived = 1 AND id NOT IN (SELECT source FROM session_successors)";
+
+pub fn archived_count(conn: &Connection) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(ARCHIVED_COUNT_SQL)?;
+    let rows = stmt.query_map([], |row| row.get(0))?;
+    rows.collect()
+}
+
+#[derive(Debug)]
+pub struct ArchivedSubagentCountParams<'a> {
+    pub root_session_id: &'a str,
+}
+
+const ARCHIVED_SUBAGENT_COUNT_SQL: &str = r"SELECT COUNT(*) FROM sessions
+WHERE archived = 1 AND (root_session_id = ?1 OR parent_session_id = ?1)
+  AND id NOT IN (SELECT source FROM session_successors)";
+
+pub fn archived_subagent_count(
+    conn: &Connection,
+    params: ArchivedSubagentCountParams<'_>,
+) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(ARCHIVED_SUBAGENT_COUNT_SQL)?;
+    let rows = stmt.query_map(params![params.root_session_id], |row| row.get(0))?;
+    rows.collect()
+}
+
+#[derive(Debug)]
+pub struct IsHandoffSourceParams<'a> {
+    pub id: &'a str,
+}
+
+const IS_HANDOFF_SOURCE_SQL: &str = r"SELECT COUNT(*) FROM session_successors WHERE source = ?1";
+
+pub fn is_handoff_source(conn: &Connection, params: IsHandoffSourceParams<'_>) -> Result<Vec<i64>> {
+    let mut stmt = conn.prepare_cached(IS_HANDOFF_SOURCE_SQL)?;
+    let rows = stmt.query_map(params![params.id], |row| row.get(0))?;
+    rows.collect()
+}
+
 #[derive(Debug)]
 pub struct SubagentSummaryParams<'a> {
     pub root_session_id: &'a str,

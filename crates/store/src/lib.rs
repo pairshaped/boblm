@@ -44,6 +44,9 @@ pub enum Error {
     ChatMoved(String),
     #[error("{0}")]
     ChatDeletion(String),
+    /// Archiving would pass a limit on archived chats (ADR 0055); the message says which.
+    #[error("{0}")]
+    ArchiveLimit(String),
     #[error("{0}")]
     Grade(String),
     #[error(transparent)]

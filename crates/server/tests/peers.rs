@@ -3797,3 +3797,51 @@ fn a_capped_claude_plan_names_its_cap_when_routing_moves_to_codex() {
         route.reason
     );
 }
+
+#[tokio::test]
+async fn archive_peer_refuses_at_the_archived_chat_limit_and_says_to_delete() {
+    let temp = tempfile::tempdir_in(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")).unwrap();
+    let store = Store::open(temp.path().join("limit.sqlite")).unwrap();
+    store.create_session("caller", "/caller", 1).unwrap();
+    store.create_session("extra", "/extra", 1).unwrap();
+    for n in 0..boblm_tuning::ARCHIVED_CHAT_LIMIT {
+        let id = format!("old-{n}");
+        store.create_session(&id, "/old", 1).unwrap();
+        store.set_archived(&id, true).unwrap();
+    }
+    let token = "peer-test-owner-token-only";
+    let app = App::open(store.clone(), Arc::new(NeverSpawn), token.into())
+        .await
+        .unwrap();
+    let router = app.router(Some(temp.path().into()));
+    let refused = call(
+        &router,
+        token,
+        "caller",
+        "archive_peer",
+        serde_json::json!({"sessionIdPrefix":"extra"}),
+    )
+    .await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("already 100 archived chats, and at most 100 are kept"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "Delete archived chats you no longer need, or delete this chat instead of archiving it."
+        ),
+        "{text}"
+    );
+    let still_active = store
+        .reader()
+        .unwrap()
+        .sessions()
+        .unwrap()
+        .into_iter()
+        .find(|session| session.id == "extra")
+        .unwrap();
+    assert!(!still_active.archived);
+    app.shutdown().await.unwrap();
+}

@@ -388,3 +388,39 @@ fn cross_provider_replacement_is_exempt_from_the_open_chat_cap() {
         "codex"
     );
 }
+
+#[test]
+fn a_handoff_completes_and_its_source_is_uncounted_when_the_archive_is_full() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("boblm.db")).unwrap();
+    store.create_session("source", "/tmp", 1).unwrap();
+    for index in 0..boblm_tuning::ARCHIVED_CHAT_LIMIT {
+        let id = format!("filler-{index}");
+        store.create_session(&id, "/tmp", 1).unwrap();
+        store.set_archived(&id, true).unwrap();
+    }
+    store
+        .request_cross_handoff("source", &route("codex", 50), 3)
+        .unwrap();
+    let replacement = store
+        .finish_cross_handoff("source", "Summary", None, 4)
+        .unwrap();
+    acknowledge_bootstrap(&store, &replacement, 5);
+    let sessions = store.reader().unwrap().sessions().unwrap();
+    assert!(
+        sessions
+            .iter()
+            .find(|row| row.id == "source")
+            .unwrap()
+            .archived,
+        "the handoff archived its source even though the archive was full"
+    );
+    // The source does not count, so deleting one filler leaves room for exactly one more.
+    store.create_session("next", "/tmp", 1).unwrap();
+    assert!(matches!(
+        store.set_archived("next", true),
+        Err(boblm_store::Error::ArchiveLimit(_))
+    ));
+    store.delete_session("filler-0").unwrap();
+    store.set_archived("next", true).unwrap();
+}

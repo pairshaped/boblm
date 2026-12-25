@@ -3077,9 +3077,15 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
       if (e.kind === "created" && e.payload.handoff_source_id) {
         const source = e.payload.handoff_source_id;
         const target = e.sessionId;
-        next = { ...next, successors: { ...next.successors, [source]: target } };
+        next = {
+          ...next,
+          successors: { ...next.successors, [source]: target },
+        };
         if (next.active === source) {
-          const [selected, effects] = step(next, { type: "select", id: target });
+          const [selected, effects] = step(next, {
+            type: "select",
+            id: target,
+          });
           return [selected, [...effects, listRequest(selected)]];
         }
         return [next, [listRequest(next)]];
@@ -3612,6 +3618,23 @@ function expiredNote(from: string | undefined): string {
     : unsent;
 }
 /** A held queue waits for the owner to resume it, so the sidebar must not call it queued. */
+/** The archived-chat count against the server's cap (ADR 0055), shown once any chat is archived. */
+export function archivedCountLine(model: Model): VNode | null {
+  const count = model.sessions.filter((s) => s.status.archived).length;
+  if (!count) return null;
+  const full = count >= limits.archivedChatLimit;
+  return h(
+    "p",
+    {
+      class: full ? "archive-count full" : "archive-count",
+      title: full
+        ? "The archive is full. Delete archived chats you no longer need before archiving another."
+        : "Archived chats kept, out of the most the server keeps.",
+    },
+    `Archived ${count} of ${limits.archivedChatLimit}`,
+  );
+}
+
 function queueWord(status: SessionInfo["status"]): "held" | "queued" {
   return status.queueHeld ? "held" : "queued";
 }
@@ -4677,6 +4700,7 @@ export function view(model: Model): VNode<Model> {
           );
         }),
       ),
+      archivedCountLine(model),
     ),
     h(
       "section",
