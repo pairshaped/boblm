@@ -340,3 +340,36 @@ test("an open row counts its subagents and running background jobs", async () =>
   handle.stop();
   dom.window.close();
 });
+
+test("an idle chat shows activity dots while its subagent or background job works", async () => {
+  const busyChild: SessionInfo = {
+    ...chat("child", "a"),
+    parentSessionId: "a3",
+    rootSessionId: "a3",
+    status: { ...status(false), turnActive: true },
+  };
+  const sessions = [
+    ...model.sessions.map((s) =>
+      s.sessionId === "a1"
+        ? {
+            ...s,
+            status: {
+              ...s.status,
+              jobs: {
+                available: true,
+                tasks: [{ id: "x", command: "sleep 1" }],
+              },
+            },
+          }
+        : s,
+    ),
+    busyChild,
+  ];
+  const { dom, handle } = await mounted({ ...model, sessions });
+  const dotted = [...dom.window.document.querySelectorAll(".session")]
+    .filter((row) => row.querySelector(".activity-indicator"))
+    .map((row) => row.querySelector(".session-title")?.textContent);
+  assert.deepEqual(dotted.sort(), ["a1", "a3"]);
+  handle.stop();
+  dom.window.close();
+});

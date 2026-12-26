@@ -4623,6 +4623,19 @@ export function view(model: Model): VNode<Model> {
                     const jobCount = s.status.archived
                       ? 0
                       : (s.status.jobs?.tasks.length ?? 0);
+                    // The dots also show while the chat idles but its subagents or
+                    // background jobs keep working for it.
+                    const working =
+                      !s.status.archived &&
+                      (s.status.turnActive ||
+                        jobCount > 0 ||
+                        model.sessions.some(
+                          (child) =>
+                            child.parentSessionId === s.sessionId &&
+                            !child.status.archived &&
+                            (child.status.turnActive ||
+                              (child.status.jobs?.tasks.length ?? 0) > 0),
+                        ));
                     const statusBits = [
                       !s.status.archived && s.status.queued
                         ? `${s.status.queued} ${queueWord(s.status)}`
@@ -4682,7 +4695,7 @@ export function view(model: Model): VNode<Model> {
                           id: s.sessionId,
                         }),
                       },
-                      !s.status.archived && s.status.turnActive
+                      working
                         ? h(
                             "span",
                             {
