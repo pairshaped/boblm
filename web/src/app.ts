@@ -676,6 +676,8 @@ function rootChat(session: SessionInfo): boolean {
 }
 /** The chats showing in the sidebar, in order: project by project, skipping folded ones. */
 /** The numbered chats: active ones in open projects. An archived chat has no number or shortcut. */
+/** The collapse key of the sidebar's archive folder; no project ID takes this form. */
+const ARCHIVE_FOLDER = "archived:";
 export function visibleChats(model: Model): ReadonlyArray<SessionInfo> {
   return model.projects
     .filter((p) => !model.collapsed[p.projectId])
@@ -2316,10 +2318,12 @@ function step(model: Model, msg: Msg): readonly [Model, ReadonlyArray<Effect>] {
       ];
     }
     case "toggleProject": {
-      // A project with no chats stays folded until it gets one.
+      // A project with no open chats stays folded until it gets one.
       if (
+        msg.projectId !== ARCHIVE_FOLDER &&
         !model.sessions.some(
-          (s) => s.projectId === msg.projectId && rootChat(s),
+          (s) =>
+            s.projectId === msg.projectId && rootChat(s) && !s.status.archived,
         )
       )
         return [model, []];
@@ -4145,6 +4149,240 @@ function binding(toMsg: (event: Event) => Msg) {
   return { kind: "eventBinding" as const, preventDefault: false, toMsg };
 }
 /** Native browser mechanics stay at the event boundary; update validates every move. */
+/** The folder caret, pointing down while open. */
+function caretIcon(open: boolean) {
+  return h(
+    "svg",
+    {
+      class: "project-caret",
+      width: 14,
+      height: 14,
+      viewBox: "0 0 16 16",
+      fill: "none",
+      stroke: "currentColor",
+      "stroke-width": 1.8,
+      "stroke-linecap": "round",
+      "stroke-linejoin": "round",
+      "aria-hidden": "true",
+    },
+    h("path", { d: open ? "m4 6 4 4 4-4" : "m6 4 4 4-4 4" }),
+  );
+}
+
+/**
+ * Every archived chat, from every project, in one folder below the projects, oldest
+ * first. It is only a view: each chat keeps its project.
+ */
+function archiveFolder(model: Model, numbers: ReadonlyMap<string, number>) {
+  const chats = model.sessions
+    .filter((s) => s.status.archived && rootChat(s))
+    .sort(
+      (a, b) =>
+        a.createdAt - b.createdAt || a.sessionId.localeCompare(b.sessionId),
+    );
+  if (!chats.length) return null;
+  const open = !model.collapsed[ARCHIVE_FOLDER];
+  const names = new Map(model.projects.map((p) => [p.projectId, p.name]));
+  return h(
+    "section",
+    { key: ARCHIVE_FOLDER, class: "project archive-folder" },
+    h(
+      "div",
+      { class: "project-head" },
+      h(
+        "button",
+        {
+          class: "quiet project-title",
+          "data-toggle-project": ARCHIVE_FOLDER,
+          "aria-expanded": String(open),
+          "aria-label": `${open ? "Collapse" : "Expand"} archived chats`,
+          onClick: on.clicked({
+            type: "toggleProject",
+            projectId: ARCHIVE_FOLDER,
+          }),
+        },
+        caretIcon(open),
+        h("strong", {}, "Archived"),
+      ),
+    ),
+    open
+      ? h(
+          "nav",
+          { "aria-label": "Archived chats" },
+          chats.map((s) =>
+            chatRow(model, s, numbers, s.projectId, names.get(s.projectId)),
+          ),
+        )
+      : null,
+  );
+}
+
+/** One chat in the sidebar, under its project or, once archived, in the archive folder. */
+function chatRow(
+  model: Model,
+  s: SessionInfo,
+  numbers: ReadonlyMap<string, number>,
+  projectId: string,
+  projectName?: string,
+) {
+  const subagents = s.subagents;
+  const alerts = subagents
+    ? subagents.questions + subagents.failures + subagents.reportFailures
+    : 0;
+  const jobCount = s.status.archived ? 0 : (s.status.jobs?.tasks.length ?? 0);
+  // The dots also show while the chat idles but its subagents or
+  // background jobs keep working for it.
+  const working =
+    !s.status.archived &&
+    (s.status.turnActive ||
+      jobCount > 0 ||
+      model.sessions.some(
+        (child) =>
+          child.parentSessionId === s.sessionId &&
+          !child.status.archived &&
+          (child.status.turnActive ||
+            (child.status.jobs?.tasks.length ?? 0) > 0),
+      ));
+  const statusBits = [
+    !s.status.archived && s.status.queued
+      ? `${s.status.queued} ${queueWord(s.status)}`
+      : "",
+    subagents && subagents.open
+      ? `${subagents.open} subagent${subagents.open === 1 ? "" : "s"}`
+      : "",
+    jobCount ? `${jobCount} job${jobCount === 1 ? "" : "s"}` : "",
+    alerts ? "!" : "",
+    s.reviewFlagged ? "review" : "",
+  ].filter(Boolean);
+  const statusTitle = [
+    s.reviewFlagged
+      ? "This chat has been idle or archived for a week. Open it to keep or delete it."
+      : "",
+    !s.status.archived && s.status.queued
+      ? `${s.status.queued} ${queueWord(s.status)} message${s.status.queued === 1 ? "" : "s"}`
+      : "",
+    subagents && subagents.open
+      ? `${subagents.open} open subagent${subagents.open === 1 ? "" : "s"}`
+      : "",
+    jobCount
+      ? `${jobCount} running background job${jobCount === 1 ? "" : "s"}`
+      : "",
+    subagents && subagents.questions
+      ? `${subagents.questions} open subagent question${subagents.questions === 1 ? "" : "s"}`
+      : "",
+    subagents && subagents.failures
+      ? `${subagents.failures} failed subagent turn${subagents.failures === 1 ? "" : "s"}`
+      : "",
+    subagents && subagents.reportFailures
+      ? `${subagents.reportFailures} failed subagent report${subagents.reportFailures === 1 ? "" : "s"}`
+      : "",
+  ]
+    .filter(Boolean)
+    .join("; ");
+  return h(
+    "button",
+    {
+      key: s.sessionId,
+      // Archived rows sit in the archive folder in age order, so they never drag.
+      ...(s.status.archived
+        ? {
+            class: `${s.sessionId === model.active ? "session selected" : "session"} archived`,
+            title: projectName,
+          }
+        : dragProps(
+            model,
+            { kind: "chat", id: s.sessionId, projectId },
+            s.sessionId === model.active ? "session selected" : "session",
+          )),
+      onClick: on.clicked({
+        type: "select",
+        id: s.sessionId,
+      }),
+    },
+    working
+      ? h(
+          "span",
+          {
+            class: `activity-indicator running agent-${s.agent}`,
+            role: "img",
+            "aria-label": "Running",
+          },
+          [0, 1, 2].map((i) => h("span", { key: i, "aria-hidden": "true" })),
+        )
+      : null,
+    h("span", { class: "session-title" }, s.name || "Untitled chat"),
+    // Open rows keep a status line so they never change height. Archived
+    // rows have nothing to report there, so they collapse to one line.
+    statusBits.length
+      ? h(
+          "small",
+          {
+            class: alerts ? "chat-status alert" : "chat-status",
+            title: statusTitle,
+            "aria-label": statusTitle,
+          },
+          statusBits.join(" • "),
+        )
+      : s.status.archived
+        ? null
+        : h(
+            "small",
+            {
+              class: "chat-status none",
+              "aria-hidden": "true",
+            },
+            // A non-breaking space keeps the line's height with nothing shown.
+            "\u00a0",
+          ),
+    s.status.archived
+      ? h(
+          "span",
+          {
+            class: "row-delete",
+            role: "button",
+            tabindex: -1,
+            "aria-label": `Delete ${s.name || "Untitled chat"}`,
+            title: "Delete chat",
+            "data-delete-chat": s.sessionId,
+            onClick: binding((event) => {
+              event.stopPropagation();
+              return {
+                type: "requestDeleteChat",
+                sessionId: s.sessionId,
+              };
+            }),
+            onkeydown: binding((event) => {
+              const key = (event as KeyboardEvent).key;
+              if (key !== "Enter" && key !== " ") return { type: "noop" };
+              event.preventDefault();
+              event.stopPropagation();
+              return {
+                type: "requestDeleteChat",
+                sessionId: s.sessionId,
+              };
+            }),
+          },
+          trashIcon(14),
+        )
+      : numbers.has(s.sessionId)
+        ? // Every numbered chat shows its position; only 1 to 9 have a keyboard shortcut.
+          h(
+            (numbers.get(s.sessionId) ?? 10) <= 9 ? "kbd" : "span",
+            {
+              class: `shortcut agent-${s.agent}`,
+              "aria-label": `${sessionAgentName(s.agent, s.status.accountKey)}, chat ${numbers.get(s.sessionId)}`,
+              ...((numbers.get(s.sessionId) ?? 10) <= 9
+                ? {
+                    title: `Command+${numbers.get(s.sessionId)} (Alt+${numbers.get(s.sessionId)} off a Mac)`,
+                  }
+                : {}),
+            },
+            String(numbers.get(s.sessionId)),
+          )
+        : null,
+  );
+}
+
 function dragProps(model: Model, item: DragItem, className: string) {
   const target = model.dropTarget;
   const over = (event: Event): Extract<Msg, { type: "dragOver" }> => {
@@ -4528,7 +4766,10 @@ export function view(model: Model): VNode<Model> {
         {},
         model.projects.map((project) => {
           const chats = model.sessions.filter(
-            (s) => s.projectId === project.projectId && rootChat(s),
+            (s) =>
+              s.projectId === project.projectId &&
+              rootChat(s) &&
+              !s.status.archived,
           );
           const empty = chats.length === 0;
           const open = !empty && !model.collapsed[project.projectId];
@@ -4540,9 +4781,7 @@ export function view(model: Model): VNode<Model> {
               dragProps(
                 model,
                 { kind: "project", id: project.projectId },
-                chats.some((s) => !s.status.archived)
-                  ? "project-head"
-                  : "project-head dim",
+                empty ? "project-head dim" : "project-head",
               ),
               h(
                 "button",
@@ -4550,7 +4789,7 @@ export function view(model: Model): VNode<Model> {
                   class: "quiet project-title",
                   "data-toggle-project": project.projectId,
                   title: empty
-                    ? "No chats yet; it opens when it has one. Add a chat with +. Hold to rename, or press F2"
+                    ? "No open chats; it opens when it has one. Add a chat with +. Hold to rename, or press F2"
                     : "Hold to rename, or press F2",
                   ...(empty ? { "aria-disabled": "true" } : {}),
                   "aria-keyshortcuts": "F2",
@@ -4561,25 +4800,10 @@ export function view(model: Model): VNode<Model> {
                     projectId: project.projectId,
                   }),
                 },
-                h(
-                  "svg",
-                  {
-                    class: "project-caret",
-                    width: 14,
-                    height: 14,
-                    viewBox: "0 0 16 16",
-                    fill: "none",
-                    stroke: "currentColor",
-                    "stroke-width": 1.8,
-                    "stroke-linecap": "round",
-                    "stroke-linejoin": "round",
-                    "aria-hidden": "true",
-                  },
-                  h("path", { d: open ? "m4 6 4 4 4-4" : "m6 4 4 4-4 4" }),
-                ),
+                caretIcon(open),
                 h("strong", {}, project.name),
               ),
-              !chats.some((s) => !s.status.archived)
+              empty
                 ? h(
                     "button",
                     {
@@ -4613,186 +4837,14 @@ export function view(model: Model): VNode<Model> {
               ? h(
                   "nav",
                   { "aria-label": `Chats in ${project.name}` },
-                  chats.map((s) => {
-                    const subagents = s.subagents;
-                    const alerts = subagents
-                      ? subagents.questions +
-                        subagents.failures +
-                        subagents.reportFailures
-                      : 0;
-                    const jobCount = s.status.archived
-                      ? 0
-                      : (s.status.jobs?.tasks.length ?? 0);
-                    // The dots also show while the chat idles but its subagents or
-                    // background jobs keep working for it.
-                    const working =
-                      !s.status.archived &&
-                      (s.status.turnActive ||
-                        jobCount > 0 ||
-                        model.sessions.some(
-                          (child) =>
-                            child.parentSessionId === s.sessionId &&
-                            !child.status.archived &&
-                            (child.status.turnActive ||
-                              (child.status.jobs?.tasks.length ?? 0) > 0),
-                        ));
-                    const statusBits = [
-                      !s.status.archived && s.status.queued
-                        ? `${s.status.queued} ${queueWord(s.status)}`
-                        : "",
-                      subagents && subagents.open
-                        ? `${subagents.open} subagent${subagents.open === 1 ? "" : "s"}`
-                        : "",
-                      jobCount
-                        ? `${jobCount} job${jobCount === 1 ? "" : "s"}`
-                        : "",
-                      alerts ? "!" : "",
-                      s.reviewFlagged ? "review" : "",
-                    ].filter(Boolean);
-                    const statusTitle = [
-                      s.reviewFlagged
-                        ? "This chat has been idle or archived for a week. Open it to keep or delete it."
-                        : "",
-                      !s.status.archived && s.status.queued
-                        ? `${s.status.queued} ${queueWord(s.status)} message${s.status.queued === 1 ? "" : "s"}`
-                        : "",
-                      subagents && subagents.open
-                        ? `${subagents.open} open subagent${subagents.open === 1 ? "" : "s"}`
-                        : "",
-                      jobCount
-                        ? `${jobCount} running background job${jobCount === 1 ? "" : "s"}`
-                        : "",
-                      subagents && subagents.questions
-                        ? `${subagents.questions} open subagent question${subagents.questions === 1 ? "" : "s"}`
-                        : "",
-                      subagents && subagents.failures
-                        ? `${subagents.failures} failed subagent turn${subagents.failures === 1 ? "" : "s"}`
-                        : "",
-                      subagents && subagents.reportFailures
-                        ? `${subagents.reportFailures} failed subagent report${subagents.reportFailures === 1 ? "" : "s"}`
-                        : "",
-                    ]
-                      .filter(Boolean)
-                      .join("; ");
-                    return h(
-                      "button",
-                      {
-                        key: s.sessionId,
-                        ...dragProps(
-                          model,
-                          {
-                            kind: "chat",
-                            id: s.sessionId,
-                            projectId: project.projectId,
-                          },
-                          (s.sessionId === model.active
-                            ? "session selected"
-                            : "session") +
-                            (s.status.archived ? " archived" : ""),
-                        ),
-                        onClick: on.clicked({
-                          type: "select",
-                          id: s.sessionId,
-                        }),
-                      },
-                      working
-                        ? h(
-                            "span",
-                            {
-                              class: `activity-indicator running agent-${s.agent}`,
-                              role: "img",
-                              "aria-label": "Running",
-                            },
-                            [0, 1, 2].map((i) =>
-                              h("span", { key: i, "aria-hidden": "true" }),
-                            ),
-                          )
-                        : null,
-                      h(
-                        "span",
-                        { class: "session-title" },
-                        s.name || "Untitled chat",
-                      ),
-                      // Open rows keep a status line so they never change height. Archived
-                      // rows have nothing to report there, so they collapse to one line.
-                      statusBits.length
-                        ? h(
-                            "small",
-                            {
-                              class: alerts
-                                ? "chat-status alert"
-                                : "chat-status",
-                              title: statusTitle,
-                              "aria-label": statusTitle,
-                            },
-                            statusBits.join(" • "),
-                          )
-                        : s.status.archived
-                          ? null
-                          : h(
-                              "small",
-                              {
-                                class: "chat-status none",
-                                "aria-hidden": "true",
-                              },
-                              // A non-breaking space keeps the line's height with nothing shown.
-                              "\u00a0",
-                            ),
-                      s.status.archived
-                        ? h(
-                            "span",
-                            {
-                              class: "row-delete",
-                              role: "button",
-                              tabindex: -1,
-                              "aria-label": `Delete ${s.name || "Untitled chat"}`,
-                              title: "Delete chat",
-                              "data-delete-chat": s.sessionId,
-                              onClick: binding((event) => {
-                                event.stopPropagation();
-                                return {
-                                  type: "requestDeleteChat",
-                                  sessionId: s.sessionId,
-                                };
-                              }),
-                              onkeydown: binding((event) => {
-                                const key = (event as KeyboardEvent).key;
-                                if (key !== "Enter" && key !== " ")
-                                  return { type: "noop" };
-                                event.preventDefault();
-                                event.stopPropagation();
-                                return {
-                                  type: "requestDeleteChat",
-                                  sessionId: s.sessionId,
-                                };
-                              }),
-                            },
-                            trashIcon(14),
-                          )
-                        : numbers.has(s.sessionId)
-                          ? // Every numbered chat shows its position; only 1 to 9 have a keyboard shortcut.
-                            h(
-                              (numbers.get(s.sessionId) ?? 10) <= 9
-                                ? "kbd"
-                                : "span",
-                              {
-                                class: `shortcut agent-${s.agent}`,
-                                "aria-label": `${sessionAgentName(s.agent, s.status.accountKey)}, chat ${numbers.get(s.sessionId)}`,
-                                ...((numbers.get(s.sessionId) ?? 10) <= 9
-                                  ? {
-                                      title: `Command+${numbers.get(s.sessionId)} (Alt+${numbers.get(s.sessionId)} off a Mac)`,
-                                    }
-                                  : {}),
-                              },
-                              String(numbers.get(s.sessionId)),
-                            )
-                          : null,
-                    );
-                  }),
+                  chats.map((s) =>
+                    chatRow(model, s, numbers, project.projectId),
+                  ),
                 )
               : null,
           );
         }),
+        archiveFolder(model, numbers),
         reviewCountLine(model),
         archivedCountLine(model),
       ),

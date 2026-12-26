@@ -233,7 +233,7 @@ test("an empty project is drawn collapsed and says why, even if it was left open
   assert.ok(title);
   assert.equal(title.getAttribute("aria-expanded"), "false");
   assert.equal(title.getAttribute("aria-disabled"), "true");
-  assert.match(title.getAttribute("title") ?? "", /no chats/i);
+  assert.match(title.getAttribute("title") ?? "", /no open chats/i);
   const chats = dom.window.document.querySelector('[aria-label="Chats in c"]');
   assert.equal(chats, null, "no chat list is drawn for it");
   const withChats = dom.window.document.querySelector<HTMLElement>(
@@ -370,6 +370,41 @@ test("an idle chat shows activity dots while its subagent or background job work
     .filter((row) => row.querySelector(".activity-indicator"))
     .map((row) => row.querySelector(".session-title")?.textContent);
   assert.deepEqual(dotted.sort(), ["a1", "a3"]);
+  handle.stop();
+  dom.window.close();
+});
+
+test("archived chats leave their projects for one folder at the bottom, oldest first", async () => {
+  const sessions = model.sessions.map((s) =>
+    s.sessionId === "a2"
+      ? { ...s, createdAt: 5 }
+      : s.sessionId === "b1"
+        ? { ...s, createdAt: 2 }
+        : s,
+  );
+  const { dom, handle } = await mounted({ ...model, sessions });
+  const doc = dom.window.document;
+  const titles = (scope: Element | null) =>
+    [...(scope?.querySelectorAll(".session-title") ?? [])].map(
+      (t) => t.textContent,
+    );
+  assert.deepEqual(titles(doc.querySelector('[aria-label="Chats in a"]')), [
+    "a1",
+    "a3",
+  ]);
+  assert.equal(doc.querySelector('[aria-label="Chats in b"]'), null);
+  const sections = [...doc.querySelectorAll("section.project")];
+  const folder = sections.at(-1)!;
+  assert.ok(folder.classList.contains("archive-folder"));
+  assert.deepEqual(titles(folder), ["b1", "a2"]);
+  assert.equal(
+    folder.querySelector(".session")?.getAttribute("title"),
+    "b",
+    "an archived row names its project",
+  );
+  (folder.querySelector(".project-title") as HTMLElement).click();
+  await handle.settle();
+  assert.equal(doc.querySelector('[aria-label="Archived chats"]'), null);
   handle.stop();
   dom.window.close();
 });
