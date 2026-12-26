@@ -307,3 +307,36 @@ test("an archived row is one line; an active row keeps its status line", async (
   }
   handle.stop();
 });
+
+test("an open row counts its subagents and running background jobs", async () => {
+  const job = (id: string) => ({ id, command: "sleep 1" });
+  const sessions = model.sessions.map((s) =>
+    s.sessionId === "a1"
+      ? {
+          ...s,
+          subagents: { open: 1, questions: 0, failures: 0, reportFailures: 0 },
+          status: {
+            ...s.status,
+            jobs: { available: true, tasks: [job("x"), job("y")] },
+          },
+        }
+      : s.sessionId === "a3"
+        ? {
+            ...s,
+            status: {
+              ...s.status,
+              jobs: { available: true, tasks: [job("z")] },
+            },
+          }
+        : s,
+  );
+  const { dom, handle } = await mounted({ ...model, sessions });
+  const text = (name: string) =>
+    [...dom.window.document.querySelectorAll(".session")]
+      .find((row) => row.querySelector(".session-title")?.textContent === name)
+      ?.querySelector(".chat-status")?.textContent;
+  assert.equal(text("a1"), "1 subagent · 2 jobs");
+  assert.equal(text("a3"), "1 job");
+  handle.stop();
+  dom.window.close();
+});

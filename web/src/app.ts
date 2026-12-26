@@ -4620,12 +4620,18 @@ export function view(model: Model): VNode<Model> {
                         subagents.failures +
                         subagents.reportFailures
                       : 0;
+                    const jobCount = s.status.archived
+                      ? 0
+                      : (s.status.jobs?.tasks.length ?? 0);
                     const statusBits = [
                       !s.status.archived && s.status.queued
                         ? `${s.status.queued} ${queueWord(s.status)}`
                         : "",
                       subagents && subagents.open
                         ? `${subagents.open} subagent${subagents.open === 1 ? "" : "s"}`
+                        : "",
+                      jobCount
+                        ? `${jobCount} job${jobCount === 1 ? "" : "s"}`
                         : "",
                       alerts ? "!" : "",
                       s.reviewFlagged ? "review" : "",
@@ -4639,6 +4645,9 @@ export function view(model: Model): VNode<Model> {
                         : "",
                       subagents && subagents.open
                         ? `${subagents.open} open subagent${subagents.open === 1 ? "" : "s"}`
+                        : "",
+                      jobCount
+                        ? `${jobCount} running background job${jobCount === 1 ? "" : "s"}`
                         : "",
                       subagents && subagents.questions
                         ? `${subagents.questions} open subagent question${subagents.questions === 1 ? "" : "s"}`
