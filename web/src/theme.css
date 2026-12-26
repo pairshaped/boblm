@@ -45,7 +45,7 @@
   --font-size-small: 12px;
   --font-size-tiny: 11px;
   --opacity-agent-message: var(--opacity-tool-summary);
-  --opacity-archived-chat: 0.4;
+  --opacity-archived-chat: 0.3;
   --opacity-empty-project: 0.4;
   --opacity-idle-activity: 0.25;
   --opacity-inactive-control: 0.25;
