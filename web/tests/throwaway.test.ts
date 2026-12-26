@@ -56,7 +56,7 @@ test("the contract carries the throwaway flag both ways and defaults it off", ()
   assert.equal(parseSessionInfo(chat("b", false)).throwaway, undefined);
 });
 
-test("the sidebar marks a throwaway chat and leaves other chats alone", async () => {
+test("the sidebar row of a throwaway chat carries no throwaway label", async () => {
   const model: Model = {
     ...initial("t"),
     projects: [{ projectId: "p", name: "p", path: "/p", createdAt: 1 }],
@@ -91,16 +91,12 @@ test("the sidebar marks a throwaway chat and leaves other chats alone", async ()
       row,
     ]),
   );
-  const marked = rows.get("Chat temp")!;
-  assert.equal(marked.querySelector(".chat-status")?.textContent, "throwaway");
-  assert.match(
-    marked.querySelector(".chat-status")?.getAttribute("title") ?? "",
-    /deleted instead of archived/,
-  );
-  assert.doesNotMatch(
-    rows.get("Chat plain")!.querySelector(".chat-status")?.textContent ?? "",
-    /throwaway/,
-  );
+  for (const name of ["Chat temp", "Chat plain"]) {
+    assert.doesNotMatch(
+      rows.get(name)!.querySelector(".chat-status")?.textContent ?? "",
+      /throwaway/,
+    );
+  }
   handle.stop();
   dom.window.close();
 });

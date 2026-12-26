@@ -4628,19 +4628,11 @@ export function view(model: Model): VNode<Model> {
                         ? `${subagents.open} subagent${subagents.open === 1 ? "" : "s"}`
                         : "",
                       alerts ? "!" : "",
-                      s.throwaway ? "throwaway" : "",
                       s.reviewFlagged ? "review" : "",
-                      s.kept ? "kept" : "",
                     ].filter(Boolean);
                     const statusTitle = [
-                      s.throwaway
-                        ? "Throwaway chat: it is deleted instead of archived"
-                        : "",
                       s.reviewFlagged
                         ? "This chat has been idle or archived for a week. Open it to keep or delete it."
-                        : "",
-                      s.kept
-                        ? "You kept this chat, so it is never flagged for review."
                         : "",
                       !s.status.archived && s.status.queued
                         ? `${s.status.queued} ${queueWord(s.status)} message${s.status.queued === 1 ? "" : "s"}`

@@ -124,7 +124,7 @@ test("Keep sends keepChat for the chat, and a refusal shows the server's sentenc
   assert.equal(failed.error, "Nope.");
 });
 
-test("the sidebar badges a flagged or kept chat and the header offers Keep or Unkeep and Delete", async () => {
+test("the sidebar badges a flagged chat but not a kept one, and the header offers Keep or Unkeep and Delete", async () => {
   const model = base(
     [
       chat("flag", { reviewFlagged: true }),
@@ -161,7 +161,7 @@ test("the sidebar badges a flagged or kept chat and the header offers Keep or Un
       .find((row) => row.querySelector(".session-title")?.textContent === name)
       ?.querySelector(".chat-status")?.textContent ?? "";
   assert.equal(status("Chat flag"), "review");
-  assert.equal(status("Chat kept"), "kept");
+  assert.doesNotMatch(status("Chat kept"), /kept/);
   assert.doesNotMatch(status("Chat plain"), /review|kept/);
   assert.equal(
     doc.querySelector(".archive-count.review")?.textContent,
