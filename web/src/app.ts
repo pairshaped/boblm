@@ -4725,7 +4725,7 @@ export function view(model: Model): VNode<Model> {
                               title: statusTitle,
                               "aria-label": statusTitle,
                             },
-                            statusBits.join(" · "),
+                            statusBits.join(" • "),
                           )
                         : s.status.archived
                           ? null

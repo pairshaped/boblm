@@ -335,7 +335,7 @@ test("an open row counts its subagents and running background jobs", async () =>
     [...dom.window.document.querySelectorAll(".session")]
       .find((row) => row.querySelector(".session-title")?.textContent === name)
       ?.querySelector(".chat-status")?.textContent;
-  assert.equal(text("a1"), "1 subagent · 2 jobs");
+  assert.equal(text("a1"), "1 subagent • 2 jobs");
   assert.equal(text("a3"), "1 job");
   handle.stop();
   dom.window.close();

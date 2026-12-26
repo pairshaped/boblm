@@ -99,12 +99,12 @@ const sidebar = (dom: JSDOM) =>
 
 test("the sidebar says held, not queued, when the queue is held, and names subagents", async () => {
   const held = await mounted(model({ queued: 2, queueHeld: true }, []));
-  assert.equal(sidebar(held.dom).textContent, "2 held · 2 subagents");
+  assert.equal(sidebar(held.dom).textContent, "2 held • 2 subagents");
   assert.match(sidebar(held.dom).getAttribute("title")!, /2 held messages/);
   held.handle.stop();
   held.dom.window.close();
   const flowing = await mounted(model({ queued: 1, queueHeld: false }, []));
-  assert.equal(sidebar(flowing.dom).textContent, "1 queued · 2 subagents");
+  assert.equal(sidebar(flowing.dom).textContent, "1 queued • 2 subagents");
   assert.match(
     sidebar(flowing.dom).getAttribute("title")!,
     /1 queued message;/,
